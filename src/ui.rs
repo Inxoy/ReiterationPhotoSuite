@@ -13,7 +13,8 @@ use crate::{
     },
     optics::{Shutter, BODIES, LENSES},
     project::{figure, Attach, Object, Source},
-    splat::rig,
+    render::MAX_LAMPS,
+    splat::{props, rig},
 };
 use eframe::egui::{self, CollapsingHeader, ComboBox, DragValue, RichText, ScrollArea, Slider, Ui};
 use glam::Vec3;
@@ -190,6 +191,16 @@ impl App {
                 added = Some(o);
                 ui.close_menu();
             }
+            for (title, shelf) in [("Things", props::THINGS), ("Lamps", props::LAMPS), ("Sets and sky", props::SETS)] {
+                ui.menu_button(title, |ui| {
+                    for &prop in shelf {
+                        if ui.button(prop.name()).clicked() {
+                            added = Some(Object::from_shelf(id, prop));
+                            ui.close_menu();
+                        }
+                    }
+                });
+            }
             if ui.button("Stage").clicked() {
                 added = Some(Object::new(id, "Stage", Source::Stage));
                 ui.close_menu();
@@ -222,6 +233,7 @@ impl App {
     fn object_panel(&mut self, ui: &mut Ui, index: usize) {
         // People this object could hold on to, before borrowing it mutably.
         let hosts: Vec<(u64, String)> = self.project.shot.objects.iter().enumerate().filter(|(i, o)| *i != index && o.figure.is_some()).map(|(_, o)| (o.id, o.name.clone())).collect();
+        let lamps_used: usize = self.project.shot.objects.iter().filter(|o| o.visible && o.throw.is_some()).map(|o| o.lamps().len()).sum();
         let id = self.project.shot.objects[index].id;
         let loaded = self.engine.cloud(id).is_some();
         let o = &mut self.project.shot.objects[index];
@@ -247,14 +259,33 @@ impl App {
         section(ui, "Look", false, |ui| {
             if let Source::Light { radius } = &mut o.source {
                 slide_log(ui, "radius, m", radius, 0.002..=0.5);
-                slide(ui, "brightness, stops", &mut o.emission, -4.0..=14.0);
             } else {
                 slide(ui, "brightness, stops", &mut o.gain, -5.0..=5.0);
                 slide(ui, "highlight power", &mut o.highlights, 0.0..=40.0);
             }
+            if o.glows() {
+                slide(ui, "glow, stops", &mut o.emission, -4.0..=14.0);
+            }
             slide(ui, "opacity", &mut o.opacity, 0.0..=1.0);
             slide(ui, "splat size", &mut o.splat_scale, 0.05..=3.0);
         });
+
+        if !o.lamps().is_empty() {
+            section(ui, "Light on other things", true, |ui| {
+                let mut on = o.throw.is_some();
+                if ui.checkbox(&mut on, "Light up other objects").on_hover_text("Turn the opacity down to 0 for a lamp that lights but is not seen itself").changed() {
+                    o.throw = on.then_some(5.0);
+                }
+                if let Some(throw) = &mut o.throw {
+                    slide(ui, "strength, stops", throw, 0.0..=14.0);
+                    ui.checkbox(&mut o.shadows, "Cast shadows").on_hover_text("A larger lamp makes softer shadows. Turn off for a gentle fill light, or to speed up big captures.");
+                    ui.label(RichText::new("To see more of it, turn down the room light under Exposure.").small());
+                }
+                if lamps_used > MAX_LAMPS {
+                    ui.label(RichText::new(format!("The scene has {lamps_used} points of light. Only the first {MAX_LAMPS} light other objects.")).small());
+                }
+            });
+        }
 
         section(ui, "Path", o.is_light(), |ui| {
             choose_kind(ui, "path", &mut o.path.kind, path::KINDS);
@@ -376,6 +407,7 @@ impl App {
             ui.add(Slider::new(&mut c.shutter, fastest..=600.0).logarithmic(true).text("shutter").custom_formatter(|v, _| seconds(v as f32)).custom_parser(parse_seconds));
             slide(ui, "ND filter, stops", &mut c.nd_stops, 0.0..=20.0);
             slide(ui, "scene brightness, EV", &mut shot.light.scene_ev, -6.0..=16.0);
+            ui.add(Slider::new(&mut shot.light.room, -12.0..=3.0).text("room light, stops")).on_hover_text("The light already on everything. Turn it down to let lamps light the scene.");
             let word = if error.abs() < 0.17 { "Correct exposure".to_string() } else { format!("{:.1} stops {}", error.abs(), if error > 0.0 { "over" } else { "under" }) };
             ui.horizontal(|ui| {
                 ui.label(RichText::new(word).strong());

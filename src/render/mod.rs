@@ -12,7 +12,12 @@ use std::sync::Arc;
 /// Most instants handed to the GPU in one submission.
 pub const MAX_BATCH: usize = 32;
 pub const MAX_OBJECTS: usize = 24;
+/// Most lamps that can light a scene.
+pub const MAX_LAMPS: usize = 16;
 const SLOT: u64 = 256;
+const CAMERA_SLOT: u64 = 1024;
+/// 4 x 4 lamps of 3 x 2 sides of 256 texels, as in camera.wgsl.
+const SHADOW_SIZE: [u32; 2] = [3072, 2048];
 const OBJECT_SLOT: u64 = 512;
 const INSTANT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -78,6 +83,11 @@ pub struct CameraUniform {
     pub m1: [[f32; 4]; 4],
     pub viewport: [f32; 4],
     pub eye: [f32; 4],
+    pub lamps0: [[f32; 4]; MAX_LAMPS],
+    pub lamps1: [[f32; 4]; MAX_LAMPS],
+    /// Nearest distance that casts a shadow; does it cast any?
+    pub lamp_info: [[f32; 4]; MAX_LAMPS],
+    pub turn: [f32; 4],
 }
 
 #[repr(C)]
@@ -115,7 +125,7 @@ struct ScatterUniform {
 const _: () = {
     assert!(std::mem::size_of::<BaseSplat>() == 64);
     assert!(std::mem::size_of::<ObjectUniform>() == 480);
-    assert!(std::mem::size_of::<CameraUniform>() == 160);
+    assert!(std::mem::size_of::<CameraUniform>() == 944);
     assert!(std::mem::size_of::<LensUniform>() as u64 <= SLOT);
 };
 
@@ -170,6 +180,8 @@ pub struct Renderer {
     scatter: wgpu::Buffer,
     develop: wgpu::Buffer,
     camera_group: wgpu::BindGroup,
+    shadow_group: wgpu::BindGroup,
+    shadow_view: wgpu::TextureView,
     empty_track: wgpu::Buffer,
 }
 
@@ -188,14 +200,34 @@ impl Renderer {
                 mapped_at_creation: false,
             })
         };
-        let cameras = uniform("cameras", SLOT * MAX_BATCH as u64);
+        let cameras = uniform("cameras", CAMERA_SLOT * MAX_BATCH as u64);
         let lenses = uniform("lenses", SLOT * MAX_BATCH as u64);
         let objects = uniform("objects", OBJECT_SLOT * (MAX_BATCH * MAX_OBJECTS) as u64);
         let scatter = uniform("scatter", SLOT * 5);
         let develop = uniform("develop", SLOT);
+        let shadow_view = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("shadows"),
+                size: wgpu::Extent3d { width: SHADOW_SIZE[0], height: SHADOW_SIZE[1], depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: DEPTH_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default());
         let camera_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("camera"),
             layout: &pipes.camera_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: slot(&cameras, std::mem::size_of::<CameraUniform>()) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&shadow_view) },
+            ],
+        });
+        let shadow_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("shadow"),
+            layout: &pipes.shadow_layout,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: slot(&cameras, std::mem::size_of::<CameraUniform>()) }],
         });
         let empty_track = device.create_buffer(&wgpu::BufferDescriptor {
@@ -204,7 +236,7 @@ impl Renderer {
             usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
-        Self { device, queue, pipes, cameras, lenses, objects, scatter, develop, camera_group, empty_track }
+        Self { device, queue, pipes, cameras, lenses, objects, scatter, develop, camera_group, shadow_group, shadow_view, empty_track }
     }
 
     fn storage(&self, label: &str, bytes: &[u8]) -> wgpu::Buffer {
@@ -243,6 +275,7 @@ impl Renderer {
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: slot(&self.objects, std::mem::size_of::<ObjectUniform>()) },
                 wgpu::BindGroupEntry { binding: 1, resource: posed.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: base.as_entire_binding() },
             ],
         });
         Ok(GpuObject { count: splats.len() as u32, base, posed, pose_group, draw_group })
@@ -370,7 +403,7 @@ impl Renderer {
         assert!(instants.len() <= MAX_BATCH && draws.len() <= MAX_OBJECTS);
         for (i, instant) in instants.iter().enumerate() {
             let at = i as u64 * SLOT;
-            self.queue.write_buffer(&self.cameras, at, bytemuck::bytes_of(&instant.camera));
+            self.queue.write_buffer(&self.cameras, i as u64 * CAMERA_SLOT, bytemuck::bytes_of(&instant.camera));
             let mut lens = instant.lens;
             lens.misc[3] = if film.samples as usize + i == 0 { 1.0 } else { 0.0 };
             self.queue.write_buffer(&self.lenses, at, bytemuck::bytes_of(&lens));
@@ -389,6 +422,29 @@ impl Renderer {
                     if draw.moves || first {
                         pass.set_bind_group(0, &draw.gpu.pose_group, &[object_offset(i, k)]);
                         pass.dispatch_workgroups(draw.gpu.count.div_ceil(WORKGROUP), 1, 1);
+                    }
+                }
+            }
+            let casting: Vec<u32> = (0..MAX_LAMPS as u32).filter(|&l| instant.camera.lamp_info[l as usize][1] > 0.5).collect();
+            if !casting.is_empty() {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("shadows"),
+                    color_attachments: &[],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &self.shadow_view,
+                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                pass.set_pipeline(&self.pipes.shadow);
+                pass.set_bind_group(0, &self.shadow_group, &[(i as u64 * CAMERA_SLOT) as u32]);
+                for (k, draw) in draws.iter().enumerate() {
+                    pass.set_bind_group(1, &draw.gpu.draw_group, &[object_offset(i, k)]);
+                    for &lamp in &casting {
+                        // The shader finds the lamp in the vertex number.
+                        pass.draw(lamp * 4..lamp * 4 + 4, 0..draw.gpu.count);
                     }
                 }
             }
@@ -411,7 +467,7 @@ impl Renderer {
                     occlusion_query_set: None,
                 });
                 pass.set_pipeline(&self.pipes.splat);
-                pass.set_bind_group(0, &self.camera_group, &[(i as u64 * SLOT) as u32]);
+                pass.set_bind_group(0, &self.camera_group, &[(i as u64 * CAMERA_SLOT) as u32]);
                 for (k, draw) in draws.iter().enumerate() {
                     pass.set_bind_group(1, &draw.gpu.draw_group, &[object_offset(i, k)]);
                     pass.draw(0..4, 0..draw.gpu.count);

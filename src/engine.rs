@@ -7,7 +7,7 @@ use crate::{
     render::*,
     splat::{load, procedural, rig, Cloud},
 };
-use glam::{Mat4, Vec2, Vec3};
+use glam::{Mat4, Quat, Vec2, Vec3};
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -92,6 +92,7 @@ impl Engine {
                     Source::Mannequin { dress } => Some(procedural::mannequin(*dress)),
                     Source::Stage => Some(procedural::stage()),
                     Source::Light { radius } => Some(procedural::orb(*radius)),
+                    Source::Prop(prop) => Some(prop.cloud()),
                     Source::File { path, turn } => {
                         self.load_in_background(object.id, path.clone(), *turn);
                         None
@@ -265,11 +266,20 @@ impl Engine {
         };
         let (dw, dh) = Renderer::draw_size(film);
         let lit = !is_flash;
+        // Lamps are out while the flash fires.
+        let [lamps0, lamps1, lamp_info] = if lit { self.lamps(shot, t0, t1, index) } else { [[[0.0; 4]; MAX_LAMPS]; 3] };
+        let [z, around, spin, _] = quasi_random(index.wrapping_add(1));
+        let (z, around, spin) = (z * 2.0 - 1.0, around * std::f32::consts::TAU, spin * std::f32::consts::TAU);
+        let axis = (Vec2::from_angle(around) * (1.0 - z * z).sqrt()).extend(z);
         let camera = CameraUniform {
             m0: matrix(&a),
             m1: matrix(&b),
             viewport: [dw as f32, dh as f32, lit as u32 as f32, is_flash as u32 as f32],
-            eye: a.pose.position.extend(0.0).to_array(),
+            eye: a.pose.position.extend(shot.light.room.exp2()).to_array(),
+            lamps0,
+            lamps1,
+            lamp_info,
+            turn: Quat::from_rotation_arc(Vec3::Z, axis).mul_quat(Quat::from_rotation_z(spin)).to_array(),
         };
 
         let k = breaks.aberration;
@@ -290,6 +300,34 @@ impl Engine {
         Instant { camera, lens: lens_uniform, objects, background: [dark; 3] }
     }
 
+    /// Everything that throws light: at the start and end of the slice, and
+    /// how it casts shadows.
+    fn lamps(&self, shot: &Shot, t0: f32, t1: f32, index: u32) -> [[[f32; 4]; MAX_LAMPS]; 3] {
+        let mut out = [[[0.0; 4]; MAX_LAMPS]; 3];
+        let mut n = 0;
+        for (o, _) in self.drawn(shot) {
+            let Some(throw) = o.throw else { continue };
+            let (a, b) = (self.model(shot, o, t0), self.model(shot, o, t1));
+            let scale = o.placement.scale;
+            let power = (o.emission + throw).exp2() * scale * scale;
+            for (p, r) in o.lamps() {
+                if n == MAX_LAMPS {
+                    return out;
+                }
+                // Somewhere else on the lamp each time, which makes shadows soft.
+                let mut rng = procedural::Rng::new(((index as u64) << 8 | n as u64) + 1);
+                let shift = (0..3).map(|_| rng.direction()).last().unwrap() * r * scale;
+                // A ball of radiance L and radius r lights a wall at distance d with L (r/d)^2.
+                out[0][n] = (a.transform_point3(p) + shift).extend(power * r * r).to_array();
+                out[1][n] = (b.transform_point3(p) + shift).extend(power * r * r).to_array();
+                // Twice its radius leaves out the glass and the wick.
+                out[2][n] = [(2.0 * r * scale).max(0.002), o.shadows as u32 as f32, 0.0, 0.0];
+                n += 1;
+            }
+        }
+        out
+    }
+
     fn object_uniform(&self, shot: &Shot, o: &Object, t0: f32, t1: f32, window: f32, index: u32) -> ObjectUniform {
         let resting = self.rest_pose_of == Some(o.id);
         let track = self.track(o.id);
@@ -300,7 +338,6 @@ impl Engine {
         }
         let follow = o.figure.as_ref().map(|f| f.follow).unwrap_or_default();
         let count = self.cloud(o.id).map_or(0, |c| c.splats.len()) as u32;
-        let stops = if o.is_light() { o.emission } else { o.gain };
         ObjectUniform {
             model0: self.model(shot, o, t0).to_cols_array_2d(),
             model1: self.model(shot, o, t1).to_cols_array_2d(),
@@ -308,7 +345,7 @@ impl Engine {
             bones: track.map_or([0.0; 4], |k| [k.start, 1.0 / k.step, k.keys as f32, rig::BONES as f32]),
             fx: [follow.drag, if resting { 0.0 } else { follow.wind }, follow.gusts, o.splat_scale],
             wind: follow.wind_direction.normalize_or_zero().extend(0.0).to_array(),
-            look: [stops.exp2(), o.opacity, o.highlights, o.is_light() as u32 as f32],
+            look: [o.gain.exp2(), o.opacity, o.highlights, o.emission.exp2()],
             counts: [count, active.len() as u32, index, o.id as u32],
             flows,
         }
@@ -362,5 +399,147 @@ mod tests {
             seen.sort_unstable();
             assert_eq!(seen, (0..n).collect::<Vec<_>>());
         }
+    }
+
+    /// None where there is no graphics card, as on a build server.
+    fn engine() -> Option<Engine> {
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))?;
+        let wanted = wgpu::DeviceDescriptor { required_limits: adapter.limits(), ..Default::default() };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wanted, None)).ok()?;
+        Some(Engine::new(Renderer::new(device.into(), queue.into())))
+    }
+
+    fn picture(engine: &mut Engine, project: &crate::project::Project, long_side: u32, total: u32) -> (u32, u32, Vec<[f32; 3]>) {
+        let shot = &project.shot;
+        engine.sync(shot);
+        assert!(engine.messages.is_empty(), "{:?}", engine.messages);
+        let (w, h) = picture_size(&shot.camera, long_side);
+        let mut film = engine.renderer.film(w, h).unwrap();
+        engine.expose(&mut film, shot, View::Exposure, total, total);
+        let settings = project.develop.uniform(&shot.camera, shot.light.scene_ev, w, h, film.samples as f32);
+        (w, h, engine.renderer.print(&film, &settings).unwrap())
+    }
+
+    fn brightness(engine: &mut Engine, project: &crate::project::Project) -> f32 {
+        let (_, _, pixels) = picture(engine, project, 240, 32);
+        pixels.iter().map(|p| p[1]).sum::<f32>() / pixels.len() as f32
+    }
+
+    #[test]
+    fn lamps_light_other_objects() {
+        use crate::splat::props::Prop;
+        let Some(mut engine) = engine() else {
+            eprintln!("skipped: no graphics card");
+            return;
+        };
+        let mut project = crate::project::Project::default();
+        project.shot.light.room = -12.0;
+        project.shot.light.background = 0.0;
+        // Only the lit surfaces can brighten the picture: the lamp itself is unseen.
+        let mut lamp = Object::new(9, "Lamp", Source::Light { radius: 0.02 });
+        lamp.placement.position = Vec3::new(0.0, 1.5, 1.5);
+        lamp.opacity = 0.0;
+        let strength = lamp.throw.take();
+        assert!(strength.is_some(), "new lamps light other things");
+        project.shot.objects.push(lamp);
+        let dark = brightness(&mut engine, &project);
+        project.shot.objects[2].throw = strength;
+        let lit = brightness(&mut engine, &project);
+        // Most of the frame is empty and black, so compare rather than expect a level.
+        assert!(lit > dark * 2.0, "dark {dark}, lit {lit}");
+        project.shot.objects[2].placement.position.y = 12.0;
+        let far = brightness(&mut engine, &project);
+        assert!(far < dark + (lit - dark) * 0.3, "dark {dark}, lit {lit}, far {far}");
+        project.shot.objects[2].visible = false;
+        let off = brightness(&mut engine, &project);
+        assert!((off - dark).abs() < dark * 0.1, "dark {dark}, switched off {off}");
+        // Lamps that are part of a built-in object work the same way.
+        project.shot.objects[2] = Object::from_shelf(9, Prop::StreetLamp);
+        let street = brightness(&mut engine, &project);
+        assert!(street > dark * 1.2, "dark {dark}, street lamp {street}");
+    }
+
+    #[test]
+    fn lamps_cast_shadows() {
+        use crate::splat::props::Prop;
+        let Some(mut engine) = engine() else {
+            eprintln!("skipped: no graphics card");
+            return;
+        };
+        let mut project = crate::project::Project::default();
+        project.shot.light.room = -12.0;
+        project.shot.light.background = 0.0;
+        project.shot.camera.pose.pitch = -0.2;
+        project.shot.objects.remove(1);
+        // Low, so that light grazes the floor, where false shadows show first.
+        let mut lamp = Object::new(9, "Lamp", Source::Light { radius: 0.02 });
+        lamp.placement.position = Vec3::new(0.0, 0.8, -1.5);
+        lamp.opacity = 0.0;
+        lamp.throw = Some(8.0);
+        project.shot.objects.push(lamp);
+        let mut both = |project: &mut crate::project::Project| {
+            [false, true].map(|on| {
+                project.shot.objects[1].shadows = on;
+                brightness(&mut engine, project)
+            })
+        };
+        let [without, with] = both(&mut project);
+        assert!(with > without * 0.93, "the empty floor shadows itself: {without} became {with}");
+        // Between the lamp and the camera, throwing its shadow forwards.
+        let mut plinth = Object::from_shelf(10, Prop::Plinth);
+        plinth.placement.position = Vec3::new(0.0, 0.0, -0.9);
+        project.shot.objects.push(plinth);
+        let [without, with] = both(&mut project);
+        assert!(with < without * 0.9, "no shadow behind the plinth: {without} became {with}");
+    }
+
+    /// `cargo test previews -- --ignored` puts pictures in target/previews.
+    #[test]
+    #[ignore = "makes pictures to look at"]
+    fn previews() {
+        use crate::{motion::path::PathKind, project::Project, splat::props::*};
+        let mut engine = engine().expect("a graphics card");
+        let folder = std::path::Path::new("target/previews");
+        std::fs::create_dir_all(folder).unwrap();
+        let mut save = |name: &str, project: &Project| {
+            let (w, h, pixels) = picture(&mut engine, project, 720, 128);
+            let bytes = pixels.iter().flatten().map(|v| (v.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8).collect();
+            image::RgbImage::from_raw(w, h, bytes).unwrap().save(folder.join(name)).unwrap();
+        };
+        save("default.png", &Project::default());
+        for &prop in THINGS.iter().chain(LAMPS).chain(SETS) {
+            let mut p = Project::default();
+            p.shot.objects.push(Object::from_shelf(9, prop));
+            if LAMPS.contains(&prop) || prop == Prop::Stars {
+                p.shot.light.room = -5.0;
+            }
+            if prop == Prop::Stars {
+                p.shot.camera.pose.pitch = 0.35;
+            }
+            save(&format!("{prop:?}.png"), &p);
+        }
+        for shadows in [false, true] {
+            // Lit from behind and from the side, low and high.
+            for (name, prop, at) in [("behind", Prop::Bulb, Vec3::new(0.6, 1.5, -1.6)), ("lantern", Prop::Lantern, Vec3::new(0.8, 0.0, -0.5)), ("side", Prop::Bulb, Vec3::new(-1.6, 1.6, 0.4))] {
+                let mut p = Project::default();
+                p.shot.light.room = -7.0;
+                p.shot.camera.pose.pitch -= 0.06;
+                p.shot.objects.push(Object::from_shelf(8, Prop::Bust));
+                let mut lamp = Object::from_shelf(9, prop);
+                lamp.placement.position = at;
+                lamp.shadows = shadows;
+                lamp.throw = Some(7.0);
+                p.shot.objects.push(lamp);
+                save(&format!("shadow_{name}_{}.png", if shadows { "on" } else { "off" }), &p);
+            }
+        }
+        let mut p = Project::default();
+        p.shot.light.room = -5.0;
+        let mut light = Object::new(9, "Light", Source::Light { radius: 0.02 });
+        light.placement.position = Vec3::new(0.0, 1.2, 0.8);
+        light.path.kind = PathKind::Lissajous;
+        p.shot.objects.push(light);
+        save("light_drawing.png", &p);
     }
 }

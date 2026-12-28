@@ -3,16 +3,11 @@
 // instants of an exposure this converges on exact, order-correct blending, so
 // nothing ever needs sorting and moving subjects may interpenetrate freely.
 
-struct Camera {
-    m0: mat4x4f,        // world to clip at the start and end of the slice
-    m1: mat4x4f,
-    viewport: vec4f,    // width, height, ambient on/off, flash on/off
-    eye: vec4f,
-};
-
 @group(0) @binding(0) var<uniform> camera: Camera;
+@group(0) @binding(1) var shadows: texture_depth_2d;
 @group(1) @binding(0) var<uniform> object: Object;
 @group(1) @binding(1) var<storage, read> posed: array<Posed>;
+@group(1) @binding(2) var<storage, read> base: array<Base>;
 
 struct Varying {
     @builtin(position) clip: vec4f,
@@ -34,10 +29,54 @@ fn nowhere() -> Varying {
     return v;
 }
 
+// Can the lamp see this point?
+fn reaches(lamp: u32, from_lamp: vec3f) -> bool {
+    let info = camera.lamp_info[lamp];
+    if (info.y < 0.5) {
+        return true;
+    }
+    let d = turned(from_lamp);
+    let side = side_of(lamp, d);
+    let p = on_side(side, d);
+    let at = side.corner + clamp(p.xy / max(p.z, 1e-6) * 0.5 + 0.5, vec2f(0.0), vec2f(0.9999));
+    let depth = textureLoad(shadows, vec2i(at * SIDE), 0);
+    // Reversed depth: nearer is larger, nothing there is zero.
+    let slack = 0.008 + p.z * 0.006;
+    return depth * max(p.z - slack, info.x) <= info.x;
+}
+
+// Light arriving from the lamps.
+fn lamplight(p: vec3f, facing: vec3f, cov: mat3x3f, slice: f32) -> f32 {
+    // Which side is the outside is unknown for captures, but a side that can
+    // be seen is one that faces the camera.
+    let n = select(-facing, facing, dot(facing, camera.eye.xyz - p) >= 0.0);
+    // Round splats have no surface; they take light from all around.
+    let plate = clamp(1.0 - 3.0 * dot(n, cov * n) / max(cov[0].x + cov[1].y + cov[2].z, 1e-20), 0.0, 1.0);
+    // Look from just above the surface, or it would shadow itself.
+    let above = p + n * min(1.5 * sqrt(0.5 * (cov[0].x + cov[1].y + cov[2].z)), 0.1);
+    var sum = 0.0;
+    for (var i = 0u; i < 16u; i++) {
+        let lamp = mix(camera.lamps0[i], camera.lamps1[i], slice);
+        if (lamp.w <= 0.0) {
+            break;
+        }
+        let to_lamp = lamp.xyz - p;
+        let d2 = dot(to_lamp, to_lamp);
+        let slant = max(dot(n, to_lamp) / sqrt(max(d2, 1e-12)), 0.0);
+        if (slant * plate + 1.0 - plate <= 0.0 || !reaches(i, above - lamp.xyz)) {
+            continue;
+        }
+        // The added 5 cm squared keeps the lamp's own fittings from burning out.
+        sum += lamp.w * mix(0.25, slant, plate) / (d2 + 0.0025);
+    }
+    return sum;
+}
+
 @vertex
 fn vertex(@builtin(vertex_index) vi: u32, @builtin(instance_index) id: u32) -> Varying {
     let s = posed[id];
     let b_time = unpack2x16float(s.b_time);
+    let alpha = unpack_alpha(s.alpha_facing);
     let m = mat4x4f(
         mix(camera.m0[0], camera.m1[0], b_time.y),
         mix(camera.m0[1], camera.m1[1], b_time.y),
@@ -45,7 +84,7 @@ fn vertex(@builtin(vertex_index) vi: u32, @builtin(instance_index) id: u32) -> V
         mix(camera.m0[3], camera.m1[3], b_time.y),
     );
     let c = m * vec4f(s.position, 1.0);
-    if (c.w < 0.03 || s.alpha < 0.003) {
+    if (c.w < 0.03 || alpha < 0.003) {
         return nowhere();
     }
     let ndc = c.xy / c.w;
@@ -84,17 +123,23 @@ fn vertex(@builtin(vertex_index) vi: u32, @builtin(instance_index) id: u32) -> V
     let peak = max(color.x, max(color.y, color.z));
     // Captures clip bright lamps to white; this gives them back their power.
     color *= 1.0 + object.look.z * pow(min(peak, 1.0), 4.0);
-    var light = camera.viewport.z;
-    if (object.look.w < 0.5) {
+    let shade = unpack2x16float(base[id].b).y;
+    var light = camera.viewport.z * object.look.w;
+    if (shade >= 0.0) {
         let to_eye = s.position - camera.eye.xyz;
-        light += camera.viewport.w / max(dot(to_eye, to_eye), 0.09);
+        light = camera.viewport.z * camera.eye.w + camera.viewport.w / max(dot(to_eye, to_eye), 0.09);
+        if (camera.viewport.z > 0.0) {
+            // Lamps light the bare surface, without the light baked into it.
+            light += lamplight(s.position, unpack_facing(s.alpha_facing), cov, b_time.y) / max(shade, 0.02);
+        }
+        light *= object.look.x;
     }
 
     var v: Varying;
     v.clip = vec4f(ndc + offset / half_size, c.z / c.w, 1.0);
     v.corner = corner * EXTENT;
-    v.light = vec4f(min(color * object.look.x * light, vec3f(60000.0)), min(c.w, 60000.0));
-    v.alpha = min(s.alpha, 1.0);
+    v.light = vec4f(min(color * light, vec3f(60000.0)), min(c.w, 60000.0));
+    v.alpha = alpha;
     v.id = id;
     return v;
 }

@@ -4,7 +4,7 @@ use crate::{
     film::Develop,
     motion::{body::BodyMotion, camera::CameraMove, flow::Flow, path::Path, track::{Figure, Follow}},
     optics::Camera,
-    splat::rig,
+    splat::{props::{Lamp, Prop}, rig},
 };
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
@@ -17,6 +17,7 @@ pub enum Source {
     Mannequin { dress: bool },
     Stage,
     Light { radius: f32 },
+    Prop(Prop),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -52,6 +53,10 @@ pub struct Attach {
     pub joint: usize,
 }
 
+fn yes() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Object {
     pub id: u64,
@@ -63,8 +68,14 @@ pub struct Object {
     pub attach: Option<Attach>,
     pub figure: Option<Figure>,
     pub flows: Vec<Flow>,
-    /// Stops above scene white. Only for lights.
+    /// Stops above scene white, for the parts that glow.
     pub emission: f32,
+    /// Light thrown on other objects, in stops above what a glowing ball of this
+    /// size would really give. `None` only draws the glow.
+    pub throw: Option<f32>,
+    /// Does the light it throws cast shadows?
+    #[serde(default = "yes")]
+    pub shadows: bool,
     /// Stops of brightness correction.
     pub gain: f32,
     pub opacity: f32,
@@ -75,7 +86,7 @@ pub struct Object {
 
 impl Object {
     pub fn new(id: u64, name: impl Into<String>, source: Source) -> Self {
-        Self {
+        let mut o = Self {
             id,
             name: name.into(),
             visible: true,
@@ -86,11 +97,43 @@ impl Object {
             figure: None,
             flows: Vec::new(),
             emission: 6.0,
+            throw: None,
+            shadows: true,
             gain: 0.0,
             opacity: 1.0,
             splat_scale: 1.0,
             highlights: 0.0,
+        };
+        if !o.lamps().is_empty() {
+            o.throw = Some(5.0);
         }
+        o
+    }
+
+    pub fn from_shelf(id: u64, prop: Prop) -> Self {
+        let mut o = Self::new(id, prop.name(), Source::Prop(prop));
+        o.placement.position = prop.place();
+        (o.placement.rotation.y, o.placement.scale) = prop.pose();
+        if prop == Prop::Stars {
+            // Turning slowly, so that they draw trails.
+            o.path.kind = crate::motion::path::PathKind::Spin;
+            o.path.rate = 0.02;
+            o.emission = 6.5;
+        }
+        o
+    }
+
+    /// The points it can light other objects from, in its own space.
+    pub fn lamps(&self) -> Vec<Lamp> {
+        match &self.source {
+            Source::Light { radius } => vec![(Vec3::ZERO, *radius)],
+            Source::Prop(prop) => prop.lamps(),
+            _ => vec![],
+        }
+    }
+
+    pub fn glows(&self) -> bool {
+        matches!(self.source, Source::Prop(Prop::Stars)) || !self.lamps().is_empty()
     }
 
     pub fn is_light(&self) -> bool {
@@ -133,12 +176,15 @@ pub struct Light {
     pub scene_ev: f32,
     /// Brightness of empty space, relative to scene white.
     pub background: f32,
+    /// Stops of change to the light that is already on everything. Lamps and
+    /// flash are not affected.
+    pub room: f32,
     pub flash: Flash,
 }
 
 impl Default for Light {
     fn default() -> Self {
-        Self { scene_ev: 3.3, background: 0.004, flash: Flash::default() }
+        Self { scene_ev: 3.3, background: 0.004, room: 0.0, flash: Flash::default() }
     }
 }
 
@@ -187,5 +233,21 @@ impl Default for Project {
 impl Project {
     pub fn next_id(&self) -> u64 {
         self.shot.objects.iter().map(|o| o.id).max().unwrap_or(0) + 1
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn projects_from_before_lamps_still_open() {
+        let mut old = serde_json::to_value(Project::default()).unwrap();
+        old["shot"]["light"].as_object_mut().unwrap().remove("room").unwrap();
+        for o in old["shot"]["objects"].as_array_mut().unwrap() {
+            o.as_object_mut().unwrap().remove("throw").unwrap();
+            o.as_object_mut().unwrap().remove("shadows").unwrap();
+        }
+        assert_eq!(serde_json::from_value::<Project>(old).unwrap(), Project::default());
     }
 }

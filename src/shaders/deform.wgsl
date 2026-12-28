@@ -1,17 +1,5 @@
 // Puts every splat where it is at one instant of the exposure.
 
-struct Base {
-    position: vec3f,
-    alpha: f32,
-    rotation: vec4f,
-    scale: vec3f,
-    loose: f32,
-    rg: u32,
-    b: u32,
-    bones: u32,
-    weights: u32,
-};
-
 struct BoneMatrix {
     r0: vec4f,
     r1: vec4f,
@@ -177,13 +165,18 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
         alpha *= exp(-f.b.z * age * reach);
     }
 
+    // The thinnest direction of a splat is the way its surface faces.
+    var thin = 0;
+    if (s.scale.y < s.scale[thin]) { thin = 1; }
+    if (s.scale.z < s.scale[thin]) { thin = 2; }
+
     // Covariance = spread * transpose(spread)
     let a = spread[0];
     let b = spread[1];
     let c = spread[2];
     var result: Posed;
     result.position = p;
-    result.alpha = alpha;
+    result.alpha_facing = pack_alpha_facing(alpha, spread[thin]);
     result.cov_a = vec4f(
         a.x * a.x + b.x * b.x + c.x * c.x,
         a.x * a.y + b.x * b.y + c.x * c.y,

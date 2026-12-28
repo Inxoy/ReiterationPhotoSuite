@@ -29,6 +29,16 @@ pub fn load(path: &Path, turn: Quat) -> Result<Cloud> {
     Ok(Cloud { splats })
 }
 
+/// A .spz from assets/: bare surface colour, with local Z pointing outwards.
+pub fn built_in(bytes: &[u8]) -> Vec<Splat> {
+    let mut splats = spz(bytes).expect("built-in splats are sound");
+    for s in &mut splats {
+        s.shade = super::procedural::studio_light(s.rotation * Vec3::Z);
+        s.color *= s.shade;
+    }
+    splats
+}
+
 /// Captures are trained on display values, the camera needs linear light.
 fn linear(c: Vec3) -> Vec3 {
     c.clamp(Vec3::ZERO, Vec3::splat(4.0)).powf(2.2)

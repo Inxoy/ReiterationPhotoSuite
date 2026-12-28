@@ -4,12 +4,14 @@ use wgpu::ShaderStages as Stage;
 pub struct Pipelines {
     pub pose_layout: wgpu::BindGroupLayout,
     pub camera_layout: wgpu::BindGroupLayout,
+    pub shadow_layout: wgpu::BindGroupLayout,
     pub draw_layout: wgpu::BindGroupLayout,
     pub sum_layout: wgpu::BindGroupLayout,
     pub scatter_layout: wgpu::BindGroupLayout,
     pub develop_layout: wgpu::BindGroupLayout,
     pub pose: wgpu::ComputePipeline,
     pub splat: wgpu::RenderPipeline,
+    pub shadow: wgpu::RenderPipeline,
     pub sum: wgpu::ComputePipeline,
     pub shrink: wgpu::ComputePipeline,
     pub blur: wgpu::ComputePipeline,
@@ -31,6 +33,11 @@ const TEXTURE: wgpu::BindingType = wgpu::BindingType::Texture {
     view_dimension: wgpu::TextureViewDimension::D2,
     multisampled: false,
 };
+const DEPTH: wgpu::BindingType = wgpu::BindingType::Texture {
+    sample_type: wgpu::TextureSampleType::Depth,
+    view_dimension: wgpu::TextureViewDimension::D2,
+    multisampled: false,
+};
 const SAMPLER: wgpu::BindingType = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
 
 impl Pipelines {
@@ -44,8 +51,9 @@ impl Pipelines {
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries: &entries })
         };
         let pose_layout = layout("pose", Stage::COMPUTE, &[uniform(true), storage(true), storage(false), storage(true)]);
-        let camera_layout = layout("camera", Stage::VERTEX_FRAGMENT, &[uniform(true)]);
-        let draw_layout = layout("draw", Stage::VERTEX_FRAGMENT, &[uniform(true), storage(true)]);
+        let camera_layout = layout("camera", Stage::VERTEX_FRAGMENT, &[uniform(true), DEPTH]);
+        let shadow_layout = layout("shadow", Stage::VERTEX_FRAGMENT, &[uniform(true)]);
+        let draw_layout = layout("draw", Stage::VERTEX_FRAGMENT, &[uniform(true), storage(true), storage(true)]);
         let sum_layout = layout("accumulate", Stage::COMPUTE, &[uniform(true), storage(false), TEXTURE, SAMPLER]);
         let scatter_layout = layout(
             "scatter",
@@ -68,8 +76,10 @@ impl Pipelines {
             device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(source.into()) })
         };
         const COMMON: &str = include_str!("../shaders/common.wgsl");
+        const CAMERA: &str = include_str!("../shaders/camera.wgsl");
         let deform = shader("deform", format!("{COMMON}{}", include_str!("../shaders/deform.wgsl")));
-        let splat_shader = shader("splat", format!("{COMMON}{}", include_str!("../shaders/splat.wgsl")));
+        let splat_shader = shader("splat", format!("{COMMON}{CAMERA}{}", include_str!("../shaders/splat.wgsl")));
+        let shadow_shader = shader("shadow", format!("{COMMON}{CAMERA}{}", include_str!("../shaders/shadow.wgsl")));
         let accumulate = shader("accumulate", include_str!("../shaders/accumulate.wgsl").to_string());
         let scatter = shader("scatter", include_str!("../shaders/scatter.wgsl").to_string());
         let develop = shader("develop", include_str!("../shaders/develop.wgsl").to_string());
@@ -87,7 +97,7 @@ impl Pipelines {
                 cache: None,
             })
         };
-        let draw = |groups: &[&wgpu::BindGroupLayout], module: &wgpu::ShaderModule, format, topology, depth: bool| {
+        let draw = |groups: &[&wgpu::BindGroupLayout], module: &wgpu::ShaderModule, format: Option<wgpu::TextureFormat>, topology, depth: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: None,
                 layout: Some(&pipeline_layout(groups)),
@@ -105,7 +115,7 @@ impl Pipelines {
                     module,
                     entry_point: "fragment",
                     compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                    targets: format.map(|format| Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })).as_slice(),
                 }),
                 multiview: None,
                 cache: None,
@@ -114,12 +124,13 @@ impl Pipelines {
         let (strip, list) = (wgpu::PrimitiveTopology::TriangleStrip, wgpu::PrimitiveTopology::TriangleList);
         Self {
             pose: compute(&[&pose_layout], &deform, "main"),
-            splat: draw(&[&camera_layout, &draw_layout], &splat_shader, INSTANT_FORMAT, strip, true),
+            splat: draw(&[&camera_layout, &draw_layout], &splat_shader, Some(INSTANT_FORMAT), strip, true),
+            shadow: draw(&[&shadow_layout, &draw_layout], &shadow_shader, None, strip, true),
             sum: compute(&[&sum_layout], &accumulate, "main"),
             shrink: compute(&[&scatter_layout], &scatter, "shrink"),
             blur: compute(&[&scatter_layout], &scatter, "blur"),
-            develop_view: draw(&[&develop_layout], &develop, VIEW_FORMAT, list, false),
-            develop_print: draw(&[&develop_layout], &develop, PRINT_FORMAT, list, false),
+            develop_view: draw(&[&develop_layout], &develop, Some(VIEW_FORMAT), list, false),
+            develop_print: draw(&[&develop_layout], &develop, Some(PRINT_FORMAT), list, false),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("linear clamp"),
                 mag_filter: wgpu::FilterMode::Linear,
@@ -128,6 +139,7 @@ impl Pipelines {
             }),
             pose_layout,
             camera_layout,
+            shadow_layout,
             draw_layout,
             sum_layout,
             scatter_layout,
