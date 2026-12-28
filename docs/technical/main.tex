@@ -1,0 +1,412 @@
+% =====================================================================
+%  Reiteration -- technical documentation
+%  Build:  latexmk -xelatex main.tex   (or xelatex three times)
+%  Figures come from: cargo test previews -- --ignored
+% =====================================================================
+\documentclass[11pt,a4paper,parskip=half,DIV=11]{scrartcl}
+
+\usepackage{fontspec}
+\usepackage[english]{babel}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{libertinus}
+\usepackage{graphicx}
+\usepackage{booktabs,tabularx}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\usepackage[font=small,labelfont=bf]{caption}
+\usepackage{enumitem}
+\setlist{itemsep=1pt,topsep=3pt}
+\usepackage[section]{placeins}
+\usepackage[hidelinks]{hyperref}
+\hypersetup{pdftitle={Reiteration: technical documentation}}
+
+\definecolor{accent}{HTML}{8A3B1E}
+\definecolor{soft}{HTML}{F3F0EB}
+\addtokomafont{disposition}{\rmfamily}
+\addtokomafont{section}{\color{accent}}
+\setlength{\emergencystretch}{3em}
+\graphicspath{{figs/}}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\ui}[1]{\emph{#1}}
+\newcommand{\file}[1]{\nolinkurl{#1}}
+\newcommand{\vect}[1]{\mathbf{#1}}
+
+\title{Reiteration}
+\subtitle{Technical documentation of a long-exposure suite for gaussian splats}
+\author{}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent
+Reiteration photographs gaussian splats the way a film camera would: with an open shutter, a real aperture, a moving camera and moving subjects. A picture is the average of several hundred complete renderings, called \emph{instants}. Each has its own moment, its own point on the lens and its own place inside the pixel. Motion blur, depth of field, vignetting, light trails, transparency and soft shadows all come out of that one sum. This document describes how the program does it, as the code stands now. The \file{README.md} in the repository covers running and using it.
+\end{abstract}
+
+\tableofcontents
+
+% ---------------------------------------------------------------------
+\section{Overview}
+
+The program is a native desktop application in Rust. It draws with \code{wgpu}~22 on Vulkan or DirectX~12, and its window and controls use \code{eframe}/\code{egui}~0.29; those two versions belong together.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+  box/.style={draw=accent, fill=soft, rounded corners=2pt, align=center, font=\small, minimum height=10mm, text width=27mm},
+  arr/.style={-{Stealth[length=2mm]}, thick},
+  lab/.style={font=\footnotesize\itshape, align=center}]
+  \node[box] (pose) {Pose\\\code{deform.wgsl}};
+  \node[box, right=5mm of pose] (shadow) {Shadows\\\code{shadow.wgsl}};
+  \node[box, right=5mm of shadow] (draw) {Draw\\\code{splat.wgsl}};
+  \node[box, right=5mm of draw] (sum) {Accumulate\\\code{accumulate.wgsl}};
+  \draw[arr] (pose) -- (shadow);
+  \draw[arr] (shadow) -- (draw);
+  \draw[arr] (draw) -- (sum);
+  \draw[arr] (sum.north) -- ++(0,6mm) -| node[lab, pos=0.25, above] {repeated for every instant} (pose.north);
+  \node[box, below=11mm of sum] (scatter) {Scatter\\\code{scatter.wgsl}};
+  \node[box, left=5mm of scatter] (develop) {Develop\\\code{develop.wgsl}};
+  \node[box, left=5mm of develop] (out) {Screen or\\16-bit PNG};
+  \draw[arr] (sum) -- node[lab, right] {film} (scatter);
+  \draw[arr] (scatter) -- (develop);
+  \draw[arr] (develop) -- (out);
+\end{tikzpicture}
+\caption{One picture. The upper row runs once per instant and adds to a buffer called the film. The lower row runs whenever the print is refreshed and never changes the film.}
+\label{fig:pipeline}
+\end{figure}
+
+The split in figure~\ref{fig:pipeline} is the central design decision. Everything up to the film is \emph{exposure}: changing any of it starts a new one. Everything after it is \emph{development}: film stock, filter, grain, paper and toning can change without exposing again.
+
+\subsection{Source structure}
+
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}lL@{}}
+\toprule
+File & Task \\
+\midrule
+\file{main.rs}, \file{app.rs} & Window, live view, navigation, taking and saving pictures \\
+\file{ui.rs} & Control panels \\
+\file{project.rs} & Everything that is saved with a photograph \\
+\file{engine.rs} & Turns the description of a shot into instants for the graphics card \\
+\file{optics.rs} & Camera bodies, lenses, the projection for one ray bundle \\
+\file{film.rs} & Film stocks, filters, paper; exposure metering \\
+\file{motion/} & Bodies, motion capture, springs, camera moves, paths, flows \\
+\file{splat/} & Loading, built-in objects, skeleton and skinning \\
+\file{render/}, \file{shaders/} & Buffers, pipelines and the shader passes \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{From a project to a picture}
+
+A \code{Project} holds a \code{Shot} (objects, camera, camera move, light and the scene time at which the shutter opens) and the \code{Develop} settings, saved together as JSON. \code{Engine::sync} compares the shot with what is on the graphics card. It loads files on a background thread, binds skeletons and bakes movement only where something changed. \code{Engine::expose} then adds instants to a \code{Film}, at most 32 per submission.
+
+The live view restarts whenever the shot differs from the one being exposed. By default it is 1100~pixels on the long side, adds 4~instants per screen refresh and stops at 256. A final picture defaults to 3000~pixels and 512~instants. Both totals are rounded up to a multiple of four, which section~\ref{sec:flash} needs. The final picture is written as a 16-bit PNG with the sRGB curve.
+
+Lengths in the world are metres, on the film millimetres. The world has $y$ up, and a camera at rest looks along $-z$.
+
+% ---------------------------------------------------------------------
+\section{The exposure as a sum}
+
+The light that reaches a point $\vect{x}$ on the film is an integral over the time $t$ the shutter is open, the lens opening $\vect{u}$ and the area of the pixel. Reiteration estimates all of it at once with $N$ samples:
+\begin{equation}
+  H(\vect{x}) \approx \frac{1}{N}\sum_{i=1}^{N} g_i\, w(\vect{x},\vect{u}_i,t_i)\; L\bigl(\vect{x}+\vect{j}_i,\,\vect{u}_i,\,t_i\bigr).
+  \label{eq:sum}
+\end{equation}
+$L$ is one ordinary rendering of the scene, frozen at $t_i$ and seen through a single point $\vect{u}_i$ of the lens. $\vect{j}_i$ is a shift within the pixel, $w$ collects shutter, vignetting and lens losses, and $g_i$ balances daylight and flash. Averaging whole renderings goes back to the accumulation buffer~\cite{haeberli}. What makes it practical here is that one rendering of a splat scene takes well under a millisecond.
+
+\subsection{Choosing the moments}
+
+The open time is cut into as many slices as there are instants, and every slice is used exactly once. They are visited in golden-ratio strides: with $s$ the first integer from $\lfloor 0.618\,N\rfloor$ upwards that shares no factor with $N$, instant $i$ takes slice $i\,s \bmod N$. This is a permutation in which every beginning is already spread over the whole exposure, so the live view looks right from its first few instants.
+
+Within one instant the splats are not all at the same time. Each picks a random moment inside the slice, and its object, bone and camera transforms are interpolated to it. That dissolves the steps which $N$ separate moments would otherwise leave in a trail.
+
+\subsection{Choosing the rays}
+
+Lens position and pixel shift come from the four-dimensional additive recurrence of Roberts~\cite{roberts}: $\mathrm{frac}\bigl(\tfrac12 + (i+1)\,\varphi^{-k}\bigr)$ for $k=1\dots4$, with $\varphi \approx 1.1673$. The lens position is mapped uniformly onto a polygon with the lens's number of blades, whose sides may be rounded. Out-of-focus highlights take that shape by themselves.
+
+Diffraction is added to the pixel shift as a Gaussian of standard deviation $0.42\,\lambda N_\mathrm{eff}$ with $\lambda=550$~nm, so very small apertures soften the picture.
+
+\subsection{Transparency without sorting}
+\label{sec:stochastic}
+
+Gaussian splats~\cite{kerbl} are normally sorted by depth and blended. Here every fragment is either kept or thrown away, with the opacity as its probability:
+\begin{equation}
+  P(\text{keep}) = \alpha\, e^{-r^2/2},
+\end{equation}
+where $r$ is the distance from the centre in standard deviations, cut off at 3. Kept fragments are opaque and write depth. This is stochastic transparency~\cite{enderton}. A splat is visible when it is kept and everything in front of it is not, so the expected colour is
+\begin{equation}
+  \sum_k c_k\,\alpha_k \prod_{j<k}(1-\alpha_j),
+\end{equation}
+which is ordinary front-to-back blending. The sum over instants converges on it. Nothing is ever sorted, and moving bodies may pass through each other. The random numbers come from the \code{pcg3d} hash~\cite{jarzynski} of pixel, splat, instant and object.
+
+% ---------------------------------------------------------------------
+\section{Camera and lens}
+
+\subsection{One matrix per ray bundle}
+
+For a lens of focal length $f$ focused at distance $u$, the film sits at $v = fu/(u-f)$ behind the lens. Focus breathing and the light lost to bellows extension follow from it, because the film sees the effective f-number $N_\mathrm{eff} = N v/f$.
+
+A point $\vect{p}$ in view coordinates, seen through the lens position $\vect{l}$, lands on the film at
+\begin{equation}
+  \vect{x} = v\left(\frac{\vect{p}_{xy}}{p_z} + \vect{l}\left(\kappa(\vect{p}) - \frac{1}{p_z}\right)\right).
+  \label{eq:lens}
+\end{equation}
+Without camera movements $\kappa = 1/u$: points at the focus distance do not move with $\vect{l}$, all others do. Tilt and swing make $\kappa$ linear in the image position, which is the Scheimpflug rule. Equation~\eqref{eq:lens} is then still a fraction with $p_z$ below the line, so it fits into one projection matrix and costs nothing extra. Rise and shift move the film. A pinhole has no focus; its blur is as wide as the hole.
+
+Depth is reversed and has no far limit. The scene is drawn 12\,\% wider than the frame, so that distortion has something to pull in from outside.
+
+\subsection{Lens errors, applied per ray}
+
+The accumulation pass knows which lens position $\vect{l}$ an instant used. It therefore applies aberrations to that ray and not to the finished picture. With $\rho$ the position in the fully open aperture, split into $\rho_r$ along the direction away from the axis and $\rho_t$ across it, and $h$ the distance from the axis relative to the image circle, the shift on the film is
+\begin{align}
+  \Delta_r &= S\rho^2\rho_r + \tfrac{1}{3}C h\,(3\rho_r^2+\rho_t^2) + (A+F)\,h^2\rho_r,\\
+  \Delta_t &= S\rho^2\rho_t + \tfrac{2}{3}C h\,\rho_r\rho_t + F h^2\rho_t,
+\end{align}
+for spherical aberration $S$, coma $C$, astigmatism $A$ and field curvature $F$ in millimetres. Stopping down makes $\rho$ small and cleans the picture up, with no rule that says so. Distortion and lateral colour depend on $h$ alone.
+
+The same pass weights each ray:
+\begin{itemize}
+  \item The barrel cuts into the aperture away from the axis. This darkens the corners and gives cat's-eye highlights, and both disappear when stopping down.
+  \item The $\cos^4$ law dims the edges.
+  \item Outside the image circle no light arrives.
+\end{itemize}
+
+\subsection{The shutter}
+
+A leaf shutter exposes the whole frame at once. A focal-plane shutter uncovers row after row, so a row at the relative position $y$ is open from $yT$ to $yT + t_\mathrm{exp}$, where $T$ is the travel time of the curtain. The exposure window lasts $T+t_\mathrm{exp}$. Each instant is weighted by the overlap of its time slice with the open time of the row. Skewed fast subjects and partly lit frames above the flash sync speed follow from that. With a travel time of seconds, it becomes slit-scan.
+
+\subsection{Flash}
+\label{sec:flash}
+
+With the flash on, every fourth instant belongs to it, and the others to the daylight. Each group is scaled up by the inverse of its share. A flash instant has no length in time. For guide number $G$, scene brightness $E$ (as an exposure value at ISO~100) and shutter time $t_\mathrm{exp}$, a surface at distance $d$ from the camera receives
+\begin{equation}
+  \frac{G^2}{2^{E}\,t_\mathrm{exp}\,d^2}
+\end{equation}
+relative to scene white. Several pulses can be spread over the exposure.
+
+% ---------------------------------------------------------------------
+\section{Splats and how they are drawn}
+
+\subsection{Loading}
+
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}lL@{}}
+\toprule
+Format & What is supported \\
+\midrule
+\file{.ply} & Binary little-endian files with the usual 3DGS properties; compressed variants are refused with a message \\
+\file{.splat} & 32 bytes per splat \\
+\file{.spz} & Versions 2 and 3 \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Only the base colour is used. The view-dependent part is baked for the pose of the capture and becomes wrong once a splat moves. Colours are taken from display values to linear light with an exponent of 2.2. Splats with invalid numbers or an opacity below 0.004 are dropped.
+
+\subsection{In video memory}
+
+A splat takes 64~bytes as loaded (\code{BaseSplat}) and 48~bytes once posed (\code{Posed}). The posed form stores the covariance matrix instead of rotation and scale, because any deformation can be folded into it. One word holds 16~bits of opacity and the direction of the thinnest axis, folded onto an octahedron~\cite{cigolle} with 8~bits per coordinate.
+
+\subsection{Drawing}
+
+The vertex shader projects the covariance $\Sigma$ with the derivative $J$ of the full projection, $\Sigma' = J\Sigma J^{\top}$, and draws a quad along the two axes of the resulting ellipse. Because the derivative is that of the lens matrix, the shape is also right for rays through the edge of the lens.
+
+% ---------------------------------------------------------------------
+\section{Light}
+
+\subsection{Light that is already there}
+
+A capture has its light baked in. The built-in objects have too: a fixed studio light, computed from the direction of the surface. The slider \ui{room light} scales all of it, in stops.
+
+Built-in splats also store \emph{how much} light was baked in, called \code{shade}. Dividing by it gives the bare surface, so a lamp can light a side that was baked dark. Captures have $\code{shade}=1$ and count as evenly lit. A negative value marks splats that glow: they ignore room light, flash and lamps, and shine with their own brightness.
+
+\subsection{Lamps}
+
+A lamp is a point that stands for a glowing ball of radius $r$ and radiance $L_0 = 2^{\,\mathrm{glow}}$ relative to scene white. A matt surface at distance $d$, tilted by $\theta$, then shows
+\begin{equation}
+  L = \frac{a}{s}\; 2^{\,\mathrm{strength}}\, L_0\, \frac{r^2}{d^2+\varepsilon}\;\bigl(p\cos^{+}\theta + (1-p)\tfrac14\bigr)\,V,
+\end{equation}
+with the baked colour $a$, its shade $s$ and the visibility $V$ from the next section. With \ui{strength} at 0 this is what such a ball would really give, which is little for a ball of 2~cm. The default is 5~stops. $\varepsilon = (5\,\mathrm{cm})^2$ keeps a lamp's own fittings from burning out.
+
+Splats have no surface normal, so two guesses replace it. The thinnest axis is taken as the normal, and its sign is chosen to face the camera, because the side that can be seen is the one that faces it. The factor $p$ says how flat the splat is: $p = 1-3\,\vect{n}^{\top}\Sigma\vect{n}/\operatorname{tr}\Sigma$, limited to $0\dots1$. Round splats take a quarter of the light from every direction, the average of $\cos^{+}\theta$ over all of them.
+
+A scene can have 16 such points. A light tube and a string of fairy lights use four each. Lamps move with their object, including along the time slice, so a light drawn through the air lights its surroundings along its whole path (figure~\ref{fig:light}).
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=.485\linewidth]{light_drawing}\hfill
+\includegraphics[width=.485\linewidth]{shadow_lantern_on}
+\caption{Left: a moving light during one second. Right: a lantern, whose own frame throws spokes of shadow on the floor.}
+\label{fig:light}
+\end{figure}
+
+\subsection{Shadows}
+
+Shadows use depth maps seen from the lamp~\cite{williams}, one set per lamp and \emph{per instant}. Each map can be coarse and grainy, because the sum over instants smooths it.
+
+\begin{itemize}
+  \item Every lamp looks out through the six sides of a cube, $256\times256$ texels each. All sides of all lamps share one texture of $3072\times2048$.
+  \item A splat is drawn as a real disc in space, on the side its centre falls on. Near an edge of the cube a part is lost. The cubes are turned at random for each instant, so this averages out instead of leaving a line.
+  \item Fragments are kept at random with the splat's opacity, as in section~\ref{sec:stochastic}. Hair and smoke therefore throw partial shadows.
+  \item The lamp moves to a random spot on its own surface for each instant. This is what makes shadows soft, and softer for larger lamps.
+  \item Anything closer to the lamp than about twice its radius casts no shadow, which leaves out the glass and the wick. Glowing splats cast none either.
+\end{itemize}
+
+A surface would shadow itself through rounding and through the thickness of its splats. The point that is looked up is therefore lifted off the surface by 1.5~standard deviations of its splat, at most 10~cm, and must lie more than $8\,\mathrm{mm} + 0.006\,z$ behind the stored depth $z$.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=.485\linewidth]{shadow_behind_off}\hfill
+\includegraphics[width=.485\linewidth]{shadow_behind_on}
+\caption{A hanging bulb behind the figure, without and with shadows.}
+\label{fig:shadow}
+\end{figure}
+
+Every lamp has to draw the whole scene again, so the cost grows with lamps times splats. Table~\ref{tab:speed} gives measurements.
+
+\begin{table}[ht]
+\centering
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Lamps & without shadows & with shadows \\
+\midrule
+none & 0.41 ms & --- \\
+one bulb & 0.42 ms & 0.66 ms \\
+light tube (4 points) & 0.44 ms & 1.18 ms \\
+six lamps (12 points) & 0.58 ms & 3.96 ms \\
+\bottomrule
+\end{tabular}
+\caption{Time per instant for the default scene at 1100~pixels, on a Radeon RX~6950~XT. Best of three runs of 256 instants, including reading the picture back.}
+\label{tab:speed}
+\end{table}
+
+\subsection{Built-in objects}
+
+\file{splat/props.rs} lists 17 objects. Eight of them contain a scan: CC0 models from Poly Haven, turned into splats by \file{tools/mesh_to_splat.py} and compiled into the program (3.7~MB). The converter spreads discs evenly over the surface, tilts them by the normal map and darkens crevices by marching through a voxel grid. The local $z$ axis of each disc points outwards, which is how the program knows where to bake the studio light. All other objects are made from formulas with a fixed random seed, so a saved project always looks the same.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=.32\linewidth]{bust}\hfill
+\includegraphics[width=.32\linewidth]{streetlamp}\hfill
+\includegraphics[width=.32\linewidth]{stars}
+\caption{Built-in objects: a scanned bust on a plinth, a street lamp, and the night sky turning during the exposure.}
+\label{fig:objects}
+\end{figure}
+
+% ---------------------------------------------------------------------
+\section{Movement}
+
+\subsection{Skeleton and skinning}
+
+A figure has 22 joints, 17 of which drive a bone. A skeleton can be fitted to a capture from its bounds and corrected by dragging joints. Each splat is bound to its four nearest bones. With $d_b$ the distance to a bone in units of that bone's typical radius, the weight is
+\begin{equation}
+  w_b \propto (d_b + 0.15)^{-6}.
+\end{equation}
+The steep fall keeps limbs solid and blends only near joints. Splats well outside the body, such as hair and hems, are marked as \emph{loose} on a scale from 0 to 1.
+
+\subsection{Procedural bodies}
+
+\file{motion/body.rs} builds a pose from formulas: gait, turning, sway, gestures and a smooth restlessness made of three sines. When walking, a foot is on the ground for 60\,\% of its cycle and is fixed in the world during that time. The legs are solved to reach the feet. Standing feet are therefore perfectly still, which in a long exposure leaves sharp feet below a blurred body.
+
+\subsection{Motion capture}
+
+BVH and glTF animations are mapped by joint names, with the spellings of common tools. Limb \emph{directions} are matched rather than angles, so a capture with lowered arms can follow a recording that starts with raised ones.
+
+\subsection{Baking and follow-through}
+
+Instants visit time out of order, but springs have to be simulated forwards. Movement is therefore baked beforehand into a table of bone matrices with 120 poses per second, at most 16\,384, and the shader interpolates between them. In the spine, arms and head each joint can follow its target as a damped spring:
+\begin{equation}
+  \ddot{\boldsymbol{\theta}} = \omega^2(\boldsymbol{\theta}_\mathrm{target}-\boldsymbol{\theta}) - 2\zeta\omega\,\dot{\boldsymbol{\theta}}.
+\end{equation}
+The step is implicit in the speed and stable for any setting. The springs run for 1.5~seconds before the shutter opens, so that they start settled. Loose splats look up their bone a little in the past, which makes hair and cloth trail, and wind can push them.
+
+\subsection{Flows}
+
+Up to four flows per object carry splats away from the surface. They are computed in \file{deform.wgsl}: smoke, vortex, attractor, drift, shatter and ripple. Smoke follows an Arnold--Beltrami--Childress field in two octaves, which has no divergence, so it neither bunches up nor thins out. Every flow has an onset, a spread of the moments at which splats let go, a radius of influence and a fade, and can be limited to loose splats. With \ui{reform}, splats turn around halfway and are back when the shutter closes.
+
+\subsection{Objects and camera}
+
+Whole objects can follow a path (line, circle, spin, Lissajous, pendulum, tremble), and an object can be held by a joint of a figure. The camera can pan, tilt, roll, orbit the point of focus, travel, zoom and refocus during the exposure, with six kinds of timing and optional hand shake. Focus moves evenly in $1/u$, as a focus ring does.
+
+% ---------------------------------------------------------------------
+\section{Development}
+
+\subsection{Metering}
+
+The error in stops, for exposure index $I$, neutral filter $n_\mathrm{ND}$ and reciprocity exponent $p$ of the film, is
+\begin{equation}
+  \Delta = E - \log_2\frac{N_\mathrm{eff}^2}{t_\mathrm{exp}} + \log_2\frac{I}{100} - n_\mathrm{ND} - \max\bigl(0,\,(1-\tfrac1p)\log_2 t_\mathrm{exp}\bigr).
+\end{equation}
+The last term is the speed that film loses beyond one second. The program shows $\Delta$ as over- or underexposure and applies $2^\Delta$ to the light. The meter knows only the set scene brightness. It does not measure the picture, so it does not notice lamps, flash or a changed room light.
+
+\subsection{Halation and veil}
+
+Two blurred copies of the film are mixed in, at a quarter of its resolution. Halation is light reflected inside the film base, with a width of 0.16~mm on the film. Veil is light scattered in the lens, with a width of 4.5\,\% of the frame's long side. Both use a Gaussian with an added exponential tail.
+
+\subsection{Negative and print}
+
+The three colours are weighted by the film's sensitivity and the filter in front of the lens, giving one exposure $H$. The density of the negative follows an S-curve in $x = \log_{10}(H/0.18)$:
+\begin{equation}
+  D = \frac{R}{1+e^{\,o-kx}}, \qquad k = \frac{\gamma}{R\,m(1-m)}, \quad o = \ln\Bigl(\frac1m-1\Bigr), \quad m = \frac{0.65}{R}.
+\end{equation}
+This puts middle grey at a density of 0.65, where the slope is exactly the contrast $\gamma$ of the film. $R$ is its density range. Pushing raises the sensitivity, $\gamma$ and grain.
+
+The paper has a second S-curve with a deepest black of density 2.1 and a slope that grows with the paper grade. The enlarger is set so that middle grey prints at about 18\,\%. Toning mixes a shadow and a highlight colour.
+
+\subsection{Grain}
+
+Grain is added to the density of the negative, so it shows most in the middle tones, as on a real print. Its strength grows with $\sqrt{D}$ (Selwyn's law) and falls with the size of the area looked at. Its pattern is two octaves of soft clumps at random positions, measured in millimetres on the film. A picture therefore has the same grain at any resolution, down to the size of a pixel.
+
+% ---------------------------------------------------------------------
+\section{Tests}
+
+\code{cargo test -j 2} runs 22 tests in about a second once compiled.
+
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}lL@{}}
+\toprule
+Area & What is checked \\
+\midrule
+Optics & The focal plane stays sharp and the rest does not; pinhole blur; directions; aperture sampling \\
+Exposure & Every time slice is used once; the sunny-16 rule; reciprocity \\
+Movement & Standing feet do not slide; springs settle; orbits keep their subject; BVH reading and joint names \\
+Splats & PLY reading; skin weights add up to one; every built-in object can be made \\
+Light & Lamps light other objects, fade with distance and go out; a plinth throws a shadow; an empty floor does not shadow itself \\
+Projects & Files saved before lamps existed still open \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+The two tests of light render real pictures and are skipped on machines without a graphics card. \code{cargo test previews -- --ignored} writes a picture of every built-in object to \file{target/previews}; the figures here come from it. The control panels, file dialogs and the look of a picture have no automatic test.
+
+% ---------------------------------------------------------------------
+\section{Known limits}
+
+\begin{itemize}
+  \item Light does not bounce. Only lamps cast shadows, not the flash or the room light.
+  \item Shadows and lamplight are computed once per splat, so shadow edges cannot be finer than the splats they fall on.
+  \item At most 16 points of light, 24 visible objects and 4 flows per object. Lamps beyond the limit are ignored for lighting, and the panel says so.
+  \item Lamplight on captures relies on the thinnest axis of each splat, which can be wrong in fuzzy regions. It has not been tried on real captures yet.
+  \item Automatic skinning goes by distance. Arms held against the body pull on the torso.
+  \item View-dependent colour, compressed PLY files and per-frame (4D) captures are not supported.
+  \item Film stocks and lenses approximate types. They are not measurements of real products.
+  \item So far the program has only been run on Windows~11 with one AMD graphics card, using Vulkan.
+\end{itemize}
+
+\begin{thebibliography}{9}
+\bibitem{haeberli} P.~Haeberli, K.~Akeley. The accumulation buffer: hardware support for high-quality rendering. \emph{SIGGRAPH}, 1990.
+\bibitem{kerbl} B.~Kerbl, G.~Kopanas, T.~Leimkühler, G.~Drettakis. 3D Gaussian splatting for real-time radiance field rendering. \emph{ACM Transactions on Graphics} 42(4), 2023.
+\bibitem{enderton} E.~Enderton, E.~Sintorn, P.~Shirley, D.~Luebke. Stochastic transparency. \emph{Symposium on Interactive 3D Graphics and Games}, 2010.
+\bibitem{roberts} M.~Roberts. The unreasonable effectiveness of quasirandom sequences. \url{https://extremelearning.com.au}, 2018.
+\bibitem{jarzynski} M.~Jarzynski, M.~Olano. Hash functions for GPU rendering. \emph{Journal of Computer Graphics Techniques} 9(3), 2020.
+\bibitem{cigolle} Z.~Cigolle, S.~Donow, D.~Evangelakos, M.~Mara, M.~McGuire, Q.~Meyer. A survey of efficient representations for independent unit vectors. \emph{Journal of Computer Graphics Techniques} 3(2), 2014.
+\bibitem{williams} L.~Williams. Casting curved shadows on curved surfaces. \emph{SIGGRAPH}, 1978.
+\end{thebibliography}
+
+\end{document}
