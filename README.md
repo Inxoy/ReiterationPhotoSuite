@@ -2,7 +2,7 @@
 
 A photo mode for gaussian splats, built around grainy black and white long exposures with a moving camera and moving subjects. Native Rust and wgpu (Vulkan or DirectX 12).
 
-**State: written, never compiled or run.** Expect to fix some compile errors and tune some values on the first build.
+**State: early.** It builds, passes its tests and runs on Windows 11 with an AMD card. Expect to tune some values.
 
 ## Running it
 
@@ -10,7 +10,7 @@ Needs [Rust](https://rustup.rs) 1.82 or newer and, on Windows, the Visual Studio
 
     cargo run --release -j 2
 
-`cargo test -j 2` checks the maths without opening a window.
+`cargo test -j 2` checks the maths and the lighting without opening a window. `cargo test previews -- --ignored` puts a picture of every built-in object in `target/previews`.
 
 ## How a picture is made
 
@@ -34,14 +34,30 @@ They stack: a walking person can trail their hair and turn to smoke halfway thro
 
 To move a captured person: add the splat, turn it upright and facing you, press *Make this a person*, then drag the joints onto the body.
 
+## Built-in objects and lamps
+
+*Add* has people, things, lamps, sets and a night sky. Some are scans, the rest are made from formulas; `assets/README.md` says where the scans come from.
+
+Lamps light other objects, also while they move. To light a scene with them:
+
+1. *Add > Lamps*, or *Light* for a plain ball of light.
+2. Turn *room light* down, under *Exposure*. At 0 the light already on everything drowns out most lamps.
+3. Set *strength* under *Light on other things*. *Glow* under *Look* changes both the lamp and the light it gives.
+
+With opacity at 0, a lamp still lights but is not seen.
+
+Lamps cast shadows, softer the larger the lamp is. *Cast shadows* turns this off per lamp, for a fill light or to speed up large captures.
+
 ## Controls
 
 Right-drag looks, middle-drag slides, WASD and QE move (Shift is faster), the wheel dollies, a click focuses. *Moment* freezes one instant for composing. *Exposure* shows the whole thing building up. *Picture and speed* sets how much of the graphics card is used.
 
 ## Known limits
 
-- Splats use base colour only. View-dependent colour is ignored, and light baked into a capture stays as it was.
+- Splats use base colour only. View-dependent colour is ignored, and light baked into a capture stays as it was: lamps add to it.
 - Automatic skinning goes by distance. Arms held against the body will pull on the torso; an A-pose capture works much better.
 - Film stocks and lenses approximate types, and are not measurements of real products.
 - Compressed PLY files and per-frame (4D) captures are not supported.
+- Only lamps cast shadows, not the flash or the room light. Light does not bounce.
+- At most 16 points of light. Light tubes and fairy lights use 4 each.
 - At most 24 visible objects and 4 flows per object.
