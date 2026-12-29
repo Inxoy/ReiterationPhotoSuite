@@ -1,21 +1,21 @@
 # Reiteration
 
-A photo mode for gaussian splats and 3D models, built around grainy black and white long exposures with a moving camera and moving subjects. Native Rust and wgpu (Vulkan or DirectX 12).
+A photo mode for gaussian splats and 3D models, built around grainy long exposures, in black and white or colour, with a moving camera and moving subjects. Native Rust and wgpu (Vulkan or DirectX 12).
 
 **State: early.** It builds, passes its tests and runs on Windows 11 with an AMD card. Expect to tune some values.
 
 <p>
-<img src="docs/photos/20_spiral.jpg" width="24%" alt="Spiral stairs">
+<img src="docs/photos/39_painted_marble.jpg" width="24%" alt="Paint running off a marble bust">
 <img src="docs/photos/03_vespers.jpg" width="24%" alt="A church lit by its windows">
 <img src="docs/photos/13_gone_by_midnight.jpg" width="24%" alt="A person turning to smoke">
-<img src="docs/photos/26_spirit_photograph.jpg" width="24%" alt="A ghost before a throne">
+<img src="docs/photos/31_river_of_colours.jpg" width="24%" alt="A person in a river of colours">
 </p>
 
-[30 photos taken with it](docs/photos/README.md), each with a project file to open and change.
+[40 photos taken with it](docs/photos/README.md), each with a project file to open and change.
 
 ## Running it
 
-Needs [Rust](https://rustup.rs) 1.82 or newer and, on Windows, the Visual Studio C++ build tools. The first build compiles a few hundred dependencies and is heavy. `-j 2` keeps it to two cores:
+Needs [Rust](https://rustup.rs) 1.86 or newer and, on Windows, the Visual Studio C++ build tools. The first build compiles a few hundred dependencies and is heavy. `-j 2` keeps it to two cores:
 
     cargo run --release -j 2
 
@@ -42,6 +42,16 @@ A picture is the sum of many instants (512 by default). Each has its own moment 
 They stack: a walking person can trail their hair and turn to smoke halfway through.
 
 To move a captured person: add the splat, turn it upright and facing you, press *Make this a person*, then drag the joints onto the body.
+
+## Water, smoke and fire
+
+*Add > Water and paint*, *Smoke and fire* and *Weather* have 17 kinds, from a fountain to snow. Colours, speed, thickness and the rest are under *Water, smoke and fire*. They run around whatever stands in their way, and can come out of a figure's hand (*Path > Held by a figure*).
+
+They show their colours on colour film: *Film and print > film* has four such stocks. Lamps can have a colour too, under *Look*. Wind is under *Gravity and wind*.
+
+## Falling and breaking
+
+Select an object and choose *Physics > Let it…*: fall, tumble, bounce, topple, drop and break, explode. *Add > Loose parts that fall* has dominoes, a brick wall, coloured balls and a wooden tower. Things start to move at scene time 0, so set *shutter opens at* to choose which part of the fall is photographed.
 
 ## Splats or 3D models
 
@@ -82,4 +92,6 @@ Right-drag looks, middle-drag slides, WASD and QE move (Shift is faster), the wh
 - Compressed PLY files and per-frame (4D) captures are not supported.
 - Only lamps cast shadows, not the flash or the room light. Light does not bounce.
 - At most 16 points of light. Light tubes, fairy lights, windows and large chandeliers use 4 each.
+- Water does not fill things or push them, and has no reflections. Things in its way count where they are in the middle of the exposure.
+- Falling things collide as if wrapped tightly in paper, so a ring has no hole. Broken pieces are hollow. People do not fall.
 - At most 24 visible objects and 4 flows per object.

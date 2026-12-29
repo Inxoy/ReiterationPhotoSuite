@@ -95,7 +95,8 @@ File & Task \\
 \file{engine.rs} & Turns the description of a shot into instants for the graphics card \\
 \file{optics.rs} & Camera bodies, lenses, the projection for one ray bundle \\
 \file{film.rs} & Film stocks, filters, paper; exposure metering \\
-\file{motion/} & Bodies, motion capture, springs, camera moves, paths, flows \\
+\file{motion/} & Bodies, motion capture, springs, camera moves, paths, flows, fluids, physics \\
+\file{nature.rs} & Joins fluids and physics to the scene: what falls, what is in the way \\
 \file{splat/} & Loading splats and models, built-in objects, skeleton and skinning \\
 \file{render/}, \file{shaders/} & Buffers, pipelines and the shader passes \\
 \bottomrule
@@ -281,7 +282,7 @@ A lamp is a point that stands for a glowing ball of radius $r$ and radiance $L_0
 \begin{equation}
   L = \frac{a}{s}\; 2^{\,\mathrm{strength}}\, L_0\, \frac{r^2}{d^2+\varepsilon}\;\bigl(p\cos^{+}\theta + (1-p)\tfrac14\bigr)\,V,
 \end{equation}
-with the baked colour $a$, its shade $s$ and the visibility $V$ from the next section. With \ui{strength} at 0 this is what such a ball would really give, which is little for a ball of 2~cm. The default is 5~stops. $\varepsilon = (5\,\mathrm{cm})^2$ keeps a lamp's own fittings from burning out.
+with the baked colour $a$, its shade $s$ and the visibility $V$ from the next section. $L_0$ is multiplied by the \ui{colour of the light}, which only shows on colour film or as a shade of grey. With \ui{strength} at 0 this is what such a ball would really give, which is little for a ball of 2~cm. The default is 5~stops. $\varepsilon = (5\,\mathrm{cm})^2$ keeps a lamp's own fittings from burning out.
 
 Splats have no surface normal, so two guesses replace it. The thinnest axis is taken as the normal, and its sign is chosen to face the camera, because the side that can be seen is the one that faces it. The factor $p$ says how flat the splat is: $p = 1-3\,\vect{n}^{\top}\Sigma\vect{n}/\operatorname{tr}\Sigma$, limited to $0\dots1$. Round splats take a quarter of the light from every direction, the average of $\cos^{+}\theta$ over all of them.
 
@@ -446,6 +447,48 @@ Up to four flows per object carry splats away from the surface. They are compute
 
 Whole objects can follow a path (line, circle, spin, Lissajous, pendulum, tremble), and an object can be held by a joint of a figure. The camera can pan, tilt, roll, orbit the point of focus, travel, zoom and refocus during the exposure, with six kinds of timing and optional hand shake. Focus moves evenly in $1/u$, as a focus ring does.
 
+\subsection{Water, smoke and fire}
+\label{sec:fluids}
+
+A fluid is a cloud of up to 120\,000 particles that are born at an opening, live for a while and are born again. As instants visit time out of order, nothing can be carried from one instant to the next. \file{fluid.wgsl} therefore works out the whole life of every particle again for each instant, from its birth to the moment asked for. A particle needs at most 72 steps, short near a surface and longer in the open.
+
+A particle takes on the speed $\vect{u}$ of the air around it with drag $k$, and falls with a share $w$ of gravity $\vect{g}$:
+\begin{equation}
+  \dot{\vect{v}} = k\,(\vect{u}-\vect{v}) + w\,\vect{g}, \qquad
+  \vect{u} = \vect{u}_\mathrm{wind} + \vect{u}_\mathrm{eddies}(\vect{x},t).
+\end{equation}
+Water has a large $w$ and little drag. Smoke has a small negative $w$, so it rises, and strong drag, so the eddies carry it. Each step solves this exactly for constant $\vect{u}$. The eddies are Arnold--Beltrami--Childress fields: one for water, and three of different sizes for smoke and fire. Smoke also comes out in puffs, which the eddies draw out into wisps. Rivers stay at their height, show waves, and close again behind an obstacle.
+
+\ui{Solid ground} and all objects marked \ui{in the way of others} stop a fluid. Their surfaces are entered in a grid of at most about 300\,000 cells that stores the distance to the nearest surface, for the middle of the exposure. A particle that comes too close is moved out along the slope of that distance and loses speed by \ui{bounce} and \ui{friction}.
+
+An opening can follow a path or be held by a hand. Its positions are written down from one particle life before the shutter opens, so that a trail is already there. Larger fires are lamps as well.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[height=.33\textheight]{../../photos/31_river_of_colours}\hfill
+\includegraphics[height=.33\textheight]{../../photos/32_smoke_dance}\hfill
+\includegraphics[height=.33\textheight]{../../photos/39_painted_marble}
+\caption{A river parts around a person; smoke from two moving hands; paint runs off a marble bust.}
+\label{fig:fluids}
+\end{figure}
+
+\subsection{Falling, bumping and breaking}
+\label{sec:physics}
+
+Objects with \ui{Physics} are simulated with the library \code{rapier3d}~\cite{rapier}, forwards from scene time~0 or from the moment they are \ui{let go}, in steps of $1/120$~s. Every second step is written down, up to 60~seconds. Instants look the positions up in between. The simulation is kept until something that matters to it changes, and is only continued when a later time is asked for.
+
+A falling object has the shape of its convex hull. Objects that stand still keep their exact triangles, or small squares in place of splats. Figures push others with a capsule for each bone, but do not fall themselves.
+
+To break an object, points are scattered over its surface, and each part of the surface goes to its nearest point. Triangles that cross a crack are cut. The pieces hold together until the speed changes within one step by more than \ui{breaks at}, or fly apart at once if that is 0. At most 250 pieces are possible. Each has its own row in the table that otherwise holds the bones of a figure, so the shaders needed no change. Dominoes, a brick wall, coloured balls and a wooden tower are made of loose parts from the start.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=.485\linewidth]{../../photos/35_dominoes}\hfill
+\includegraphics[width=.485\linewidth]{../../photos/40_through_the_wall}
+\caption{Dominoes falling for 2.5~seconds, and an iron ball through a wall at $1/30$~s.}
+\label{fig:physics}
+\end{figure}
+
 % ---------------------------------------------------------------------
 \section{Development}
 
@@ -463,13 +506,15 @@ Two blurred copies of the film are mixed in, at a quarter of its resolution. Hal
 
 \subsection{Negative and print}
 
-The three colours are weighted by the film's sensitivity and the filter in front of the lens, giving one exposure $H$. The density of the negative follows an S-curve in $x = \log_{10}(H/0.18)$:
+On black and white film the three colours are weighted by the film's sensitivity and the filter in front of the lens, giving one exposure $H$. The density of the negative follows an S-curve in $x = \log_{10}(H/0.18)$:
 \begin{equation}
   D = \frac{R}{1+e^{\,o-kx}}, \qquad k = \frac{\gamma}{R\,m(1-m)}, \quad o = \ln\Bigl(\frac1m-1\Bigr), \quad m = \frac{0.65}{R}.
 \end{equation}
 This puts middle grey at a density of 0.65, where the slope is exactly the contrast $\gamma$ of the film. $R$ is its density range. Pushing raises the sensitivity, $\gamma$ and grain.
 
 The paper has a second S-curve with a deepest black of density 2.1 and a slope that grows with the paper grade. The enlarger is set so that middle grey prints at about 18\,\%. Toning mixes a shadow and a highlight colour.
+
+Four stocks are colour film. There each colour has a layer of its own, which goes through the same two curves with its own grain. A purity setting moves the colours away from their grey before that. Very strong light also reaches the other layers and turns white. Halation is mostly red, because light thrown back by the film base has passed the upper layers.
 
 \subsection{Grain}
 
@@ -478,7 +523,7 @@ Grain is added to the density of the negative, so it shows most in the middle to
 % ---------------------------------------------------------------------
 \section{Tests}
 
-\code{cargo test -j 2} runs 34 tests in about four seconds once compiled.
+\code{cargo test -j 2} runs 43 tests in about four seconds once compiled.
 
 \begin{center}
 \begin{tabularx}{\linewidth}{@{}lL@{}}
@@ -491,12 +536,14 @@ Movement & Standing feet do not slide; springs settle; orbits keep their subject
 Splats & PLY reading; skin weights add up to one; every built-in object can be made; shapes work at both ends of every slider and face outwards; people fit their skeletons \\
 Models & glTF, OBJ and STL reading; every mesh is as large as its splats, stands in the same place and glows where they do; room light, a lamp with shadows and flash make both equally bright \\
 Light & Lamps light other objects, fade with distance and go out; a plinth throws a shadow; an empty floor does not shadow itself \\
-Projects & Files saved before lamps existed still open; built-in objects survive saving \\
+Fluids & Every kind can be seen in a picture; the distance grid; the positions of a moving opening are remembered \\
+Physics & Things fall, rest on the ground and break; cut pieces cover the whole surface; a whole row of dominoes falls; nothing is simulated twice \\
+Projects & Files saved before lamps, fluids and physics existed still open; built-in objects survive saving \\
 \bottomrule
 \end{tabularx}
 \end{center}
 
-The tests of light and brightness render real pictures and are skipped on machines without a graphics card. \code{cargo test previews -- --ignored} writes a picture of every built-in object to \file{target/previews}, and \code{cargo test compare} with the same options puts splats and triangles side by side; the figures here come from them. \code{cargo test photos} takes the 30 photographs in \file{docs/photos} again, each with its project file. It measures every finished exposure and sets the scene brightness so that a chosen share of the print stays below a chosen tone. The setups are in \file{src/photos.rs}. The control panels, file dialogs and the look of a picture have no automatic test.
+The tests of light and brightness render real pictures and are skipped on machines without a graphics card. \code{cargo test previews -- --ignored} writes a picture of every built-in object to \file{target/previews}, and \code{cargo test compare} with the same options puts splats and triangles side by side; the figures here come from them. \code{cargo test photos} takes the 40 photographs in \file{docs/photos} again, each with its project file. It measures every finished exposure and sets the scene brightness so that a chosen share of the print stays below a chosen tone. The setups are in \file{src/photos.rs}. The control panels, file dialogs and the look of a picture have no automatic test.
 
 % ---------------------------------------------------------------------
 \section{Known limits}
@@ -505,6 +552,9 @@ The tests of light and brightness render real pictures and are skipped on machin
   \item Light does not bounce. Only lamps cast shadows, not the flash or the room light.
   \item Shadows and lamplight are computed once per splat, so shadow edges on splats cannot be finer than the splats they fall on. Triangles have no such limit.
   \item Triangle models are matt, and animations in their files are ignored. All of a model shares one moment per instant, so very fast limbs show steps where splats would blur; more instants help. Flows bend models but cannot scatter them.
+  \item Particles of a fluid do not push each other or any object, so water does not fill a bowl and does not carry a ball. Water and smoke have no reflections or refraction.
+  \item Things in the way of a fluid count where they are in the middle of the exposure, and surfaces finer than a grid cell (2~cm or more) are blurred. Fast water can pass a thin wall.
+  \item Falling objects collide as their convex hull: a ring behaves like a disc. Broken pieces are hollow. Wind does not move them, and figures do not fall.
   \item At most 16 points of light, 24 visible objects and 4 flows per object. Lamps beyond the limit are ignored for lighting, and the panel says so.
   \item Lamplight on captures relies on the thinnest axis of each splat, which can be wrong in fuzzy regions. It has not been tried on real captures yet.
   \item The program that makes the previews crashed once in six runs, while closing and after all pictures were written. The cause is not known.
@@ -527,7 +577,7 @@ The tests of light and brightness render real pictures and are skipped on machin
 \medskip
 \includegraphics[width=.485\linewidth]{../../photos/21_the_barber}\hfill
 \includegraphics[width=.485\linewidth]{../../photos/16_endgame}
-\caption{Seven of the 30 photographs in \file{docs/photos}.}
+\caption{Seven of the 40 photographs in \file{docs/photos}.}
 \label{fig:photos}
 \end{figure}
 
@@ -539,6 +589,7 @@ The tests of light and brightness render real pictures and are skipped on machin
 \bibitem{jarzynski} M.~Jarzynski, M.~Olano. Hash functions for GPU rendering. \emph{Journal of Computer Graphics Techniques} 9(3), 2020.
 \bibitem{cigolle} Z.~Cigolle, S.~Donow, D.~Evangelakos, M.~Mara, M.~McGuire, Q.~Meyer. A survey of efficient representations for independent unit vectors. \emph{Journal of Computer Graphics Techniques} 3(2), 2014.
 \bibitem{williams} L.~Williams. Casting curved shadows on curved surfaces. \emph{SIGGRAPH}, 1978.
+\bibitem{rapier} Dimforge. Rapier: a physics engine in Rust. \url{https://rapier.rs}.
 \end{thebibliography}
 
 \end{document}
