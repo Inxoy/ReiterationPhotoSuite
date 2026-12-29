@@ -8,7 +8,9 @@ use crate::{
         body::{self, BodyMotion},
         camera::{self, CameraMove, Timing},
         flow::{self, Flow, FlowKind},
+        fluid::{self, Fluid, Look},
         path::{self, PathKind},
+        physics::{self, Physics},
         track::ClipUse,
     },
     optics::{Shutter, BODIES, LENSES},
@@ -74,6 +76,16 @@ fn choose_kind<T: Copy + PartialEq>(ui: &mut Ui, id: &str, value: &mut T, option
         for (option, name) in options {
             ui.selectable_value(value, *option, *name);
         }
+    });
+}
+
+fn color(ui: &mut Ui, label: &str, value: &mut Vec3) {
+    ui.horizontal(|ui| {
+        let mut rgb = value.to_array();
+        if ui.color_edit_button_rgb(&mut rgb).changed() {
+            *value = Vec3::from_array(rgb);
+        }
+        ui.label(label);
     });
 }
 
@@ -228,7 +240,17 @@ impl App {
                     }
                 }
             });
-            for (title, shelf) in [("Shapes, any size", shapes::SHAPES), ("Church", shapes::CHURCH)] {
+            for (title, names) in fluid::PRESETS {
+                ui.menu_button(*title, |ui| {
+                    for name in *names {
+                        if ui.button(*name).clicked() {
+                            added = Some(Object::from_fluid(id, name));
+                            ui.close_menu();
+                        }
+                    }
+                });
+            }
+            for (title, shelf) in [("Loose parts that fall", shapes::LOOSE), ("Shapes, any size", shapes::SHAPES), ("Church", shapes::CHURCH)] {
                 ui.menu_button(title, |ui| {
                     if title == "Church" && ui.button("Whole church").on_hover_text("Nave, organ, windows, altar and pews. Hides the stage.").clicked() {
                         church = true;
@@ -356,6 +378,10 @@ impl App {
             });
         }
 
+        if let Source::Fluid(fluid) = &mut o.source {
+            section(ui, "Water, smoke and fire", true, |ui| fluid_panel(ui, fluid));
+        }
+
         section(ui, "Look", false, |ui| {
             if let Source::Light { radius } = &mut o.source {
                 slide_log(ui, "radius, m", radius, 0.002..=0.5);
@@ -365,6 +391,7 @@ impl App {
             }
             if o.glows() {
                 slide(ui, "glow, stops", &mut o.emission, -4.0..=14.0);
+                color(ui, "colour of the light, for colour film", &mut o.tint);
             }
             slide(ui, "opacity", &mut o.opacity, 0.0..=1.0);
             let triangles = o.mesh || matches!(&o.source, Source::File { path, .. } if model::is_model(path));
@@ -465,6 +492,32 @@ impl App {
                 }
             }
         }
+        if matches!(o.source, Source::Fluid(_)) {
+            return;
+        }
+        if o.figure.is_none() {
+            section(ui, "Physics", o.physics.is_some(), |ui| {
+                let own_parts = matches!(&o.source, Source::Shape(s) if s.pieces().is_some());
+                let mut on = o.physics.is_some();
+                if ui.checkbox(&mut on, "Falls and bumps into things").changed() {
+                    o.physics = on.then(Physics::default);
+                }
+                if let Some(name) = pick(ui, "Let it…", physics::PRESETS) {
+                    let (lo, hi) = self.engine.cloud(id).map_or((Vec3::ZERO, Vec3::ONE), |c| c.bounds());
+                    let scale = o.placement.scale;
+                    let (new, lift) = Physics::preset(name, (hi.y - lo.y) * scale);
+                    let low = o.placement.position.y + lo.y * scale;
+                    if low < lift {
+                        o.placement.position.y += lift - low;
+                    }
+                    o.physics = Some(new);
+                }
+                if let Some(p) = &mut o.physics {
+                    physics_panel(ui, p, own_parts);
+                }
+                ui.checkbox(&mut o.solid, "In the way of others").on_hover_text("Water, smoke and falling things run into it");
+            });
+        }
         section(ui, "Splat flows", false, |ui| flow_panel(ui, &mut o.flows));
     }
 
@@ -526,6 +579,14 @@ impl App {
         });
 
         section(ui, "Camera movement", true, |ui| moves_panel(ui, &mut shot.moves, c, current_pose));
+
+        section(ui, "Gravity and wind", false, |ui| {
+            let w = &mut shot.world;
+            slide(ui, "gravity, m/s²", &mut w.gravity, -5.0..=25.0);
+            vector(ui, "wind, m/s", &mut w.wind, 0.02);
+            ui.checkbox(&mut w.floor, "Solid ground at height 0");
+            ui.label(RichText::new("Wind moves water, smoke, fire, rain and snow. Falling things feel gravity only.").small());
+        });
 
         section(ui, "Flash", false, |ui| {
             let f = &mut shot.light.flash;
@@ -686,6 +747,78 @@ fn body_panel(ui: &mut Ui, f: &mut crate::motion::track::Figure, engine: &mut cr
     });
     slide(ui, "restless", &mut m.restless, 0.0..=45.0);
     slide(ui, "restless rate, Hz", &mut m.restless_rate, 0.0..=4.0);
+}
+
+fn fluid_panel(ui: &mut Ui, f: &mut Fluid) {
+    let all: Vec<&'static str> = fluid::PRESETS.iter().flat_map(|p| p.1.iter().copied()).collect();
+    if let Some(name) = pick(ui, "Change into…", &all) {
+        *f = Fluid::preset(name);
+    }
+    choose_kind(ui, "fluid look", &mut f.look, fluid::LOOKS);
+    if f.look != Look::Fire {
+        let mut remove = None;
+        let several = f.colors.len() > 1;
+        for (i, c) in f.colors.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                color(ui, "colour", c);
+                if several && ui.small_button("Remove").clicked() {
+                    remove = Some(i);
+                }
+            });
+        }
+        if let Some(i) = remove {
+            f.colors.remove(i);
+        }
+        if f.colors.len() < 8 && ui.button("Add colour").clicked() {
+            f.colors.push(Vec3::new(0.02, 0.35, 0.6));
+        }
+    }
+    ui.add(Slider::new(&mut f.count, 200..=120_000).logarithmic(true).text("particles"));
+    slide_log(ui, "size, m", &mut f.size, 0.001..=0.4);
+    slide_log(ui, "thickness", &mut f.density, 0.005..=1.0);
+    vector(ui, "opening, m", &mut f.area, 0.005);
+    f.area = f.area.max(Vec3::ZERO);
+    slide(ui, "speed, m/s", &mut f.speed, 0.0..=15.0);
+    slide(ui, "spread, degrees", &mut f.spread, 0.0..=180.0);
+    slide_log(ui, "lasts, s", &mut f.life, 0.2..=30.0);
+    slide(ui, "weight (below 0 rises)", &mut f.weight, -1.0..=1.5);
+    slide(ui, "turbulence, m/s", &mut f.turbulence, 0.0..=3.0);
+    let mut later = f.starts.is_some();
+    if ui.checkbox(&mut later, "Turn it on during the picture").changed() {
+        f.starts = later.then_some(0.0);
+    }
+    if let Some(starts) = &mut f.starts {
+        slide(ui, "turned on at, s", starts, 0.0..=60.0);
+    }
+    ui.collapsing("More", |ui| {
+        slide(ui, "grows", &mut f.growth, -0.9..=12.0);
+        slide(ui, "puffs", &mut f.puffs, 0.0..=1.0);
+        slide(ui, "air drag, 1/s", &mut f.drag, 0.0..=6.0);
+        slide(ui, "small eddies", &mut f.detail, 0.2..=12.0);
+        slide(ui, "eddies change", &mut f.evolution, 0.0..=5.0);
+        slide(ui, "swirl", &mut f.swirl, -12.0..=12.0);
+        slide(ui, "bounce", &mut f.bounce, 0.0..=0.95);
+        slide(ui, "friction", &mut f.friction, 0.0..=20.0);
+        slide(ui, "fades after a touch, 1/s", &mut f.fade, 0.0..=15.0);
+        slide(ui, "drawn out, s", &mut f.stretch, 0.0..=0.1);
+        slide(ui, "waves, m", &mut f.waves, 0.0..=0.3);
+    });
+}
+
+fn physics_panel(ui: &mut Ui, p: &mut Physics, own_parts: bool) {
+    slide(ui, "let go at, s", &mut p.starts, 0.0..=60.0);
+    vector(ui, "speed, m/s", &mut p.velocity, 0.05);
+    vector(ui, "spin, degrees/s", &mut p.spin, 2.0);
+    slide_log(ui, "density, kg/m³", &mut p.density, 20.0..=12000.0);
+    slide(ui, "bounce", &mut p.bounce, 0.0..=0.95);
+    slide(ui, "friction", &mut p.friction, 0.0..=1.5);
+    if !own_parts {
+        ui.add(Slider::new(&mut p.pieces, 1..=crate::splat::pieces::MOST as u32).logarithmic(true).text("breaks into pieces"));
+        if p.pieces > 1 {
+            slide(ui, "breaks at, m/s (0 at once)", &mut p.strength, 0.0..=15.0);
+            slide(ui, "pieces fly apart, m/s", &mut p.burst, 0.0..=15.0);
+        }
+    }
 }
 
 fn flow_panel(ui: &mut Ui, flows: &mut Vec<Flow>) {
