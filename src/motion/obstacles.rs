@@ -94,36 +94,47 @@ impl Marks {
     }
 
     /// Hand the nearest points on from neighbour to neighbour.
-    pub fn spread(mut self) -> Grid {
+    pub fn spread(self) -> Grid {
         if self.nearest.iter().all(|n| n.is_none()) {
             return Grid::default();
         }
-        let [nx, ny, nz] = self.size;
-        let steps = [1, nx, nx * ny];
-        for _ in 0..2 {
-            for axis in 0..3 {
-                let has = |index: usize, up: bool| {
-                    let c = [index % nx, index / nx % ny, index / (nx * ny)][axis];
-                    if up { c + 1 < [nx, ny, nz][axis] } else { c > 0 }
-                };
-                for index in 0..self.nearest.len() {
-                    if has(index, false) {
-                        if let Some(p) = self.nearest[index - steps[axis]] {
-                            self.offer(index, p);
-                        }
-                    }
-                }
-                for index in (0..self.nearest.len()).rev() {
-                    if has(index, true) {
-                        if let Some(p) = self.nearest[index + steps[axis]] {
-                            self.offer(index, p);
-                        }
-                    }
+        let size = self.size;
+        let [nx, ny, nz] = size;
+        let places: Vec<Vec3> = (0..self.nearest.len()).map(|i| self.at(i)).collect();
+        // The square of the distance goes along, which saves working it out again.
+        let mut nearest: Vec<(Vec3, f32)> = self.nearest.iter().zip(&places).map(|(n, here)| n.map_or((Vec3::ZERO, f32::INFINITY), |p| (p, p.distance_squared(*here)))).collect();
+        fn pass_on(nearest: &mut [(Vec3, f32)], places: &[Vec3], from: usize, to: usize) {
+            let (p, d) = nearest[from];
+            if d < f32::INFINITY {
+                let new = p.distance_squared(places[to]);
+                if new < nearest[to].1 {
+                    nearest[to] = (p, new);
                 }
             }
         }
-        let distance = (0..self.nearest.len()).map(|i| self.nearest[i].map_or(1e3, |p| p.distance(self.at(i)))).collect();
-        Grid { corner: self.corner, cell: self.cell, size: self.size, distance }
+        let layer = nx * ny;
+        for _ in 0..2 {
+            // Layers do not need each other along x and y.
+            let per_thread = nz.div_ceil(std::thread::available_parallelism().map_or(1, |n| n.get()).min(8)) * layer;
+            std::thread::scope(|scope| {
+                for (nearest, places) in nearest.chunks_mut(per_thread).zip(places.chunks(per_thread)) {
+                    scope.spawn(move || {
+                        for (nearest, places) in nearest.chunks_mut(layer).zip(places.chunks(layer)) {
+                            for row in (0..layer).step_by(nx) {
+                                (row + 1..row + nx).for_each(|i| pass_on(nearest, places, i - 1, i));
+                                (row..row + nx - 1).rev().for_each(|i| pass_on(nearest, places, i + 1, i));
+                            }
+                            (nx..layer).for_each(|i| pass_on(nearest, places, i - nx, i));
+                            (0..layer - nx).rev().for_each(|i| pass_on(nearest, places, i + nx, i));
+                        }
+                    });
+                }
+            });
+            (layer..nearest.len()).for_each(|i| pass_on(&mut nearest, &places, i - layer, i));
+            (0..nearest.len() - layer).rev().for_each(|i| pass_on(&mut nearest, &places, i + layer, i));
+        }
+        let distance = nearest.iter().map(|&(_, d)| if d < f32::INFINITY { d.sqrt() } else { 1e3 }).collect();
+        Grid { corner: self.corner, cell: self.cell, size, distance }
     }
 }
 
