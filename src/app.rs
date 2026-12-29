@@ -13,7 +13,7 @@ use glam::Vec3;
 use std::{path::PathBuf, sync::mpsc};
 
 pub struct Settings {
-    /// Instants added per screen refresh. Lower leaves more GPU for other work.
+    /// Most instants added per screen refresh. Lower leaves more GPU for other work.
     pub speed: u32,
     /// Instants at which the live view stops working.
     pub live_samples: u32,
@@ -21,6 +21,24 @@ pub struct Settings {
     pub live_size: u32,
     pub thirds: bool,
     pub paused: bool,
+}
+
+/// How many instants the graphics card manages between two screen refreshes.
+struct Pace(f32);
+
+impl Pace {
+    /// `behind` counts the submissions that are not finished yet. Returns how
+    /// many instants to add now.
+    fn next(&mut self, behind: u32, most: u32) -> u32 {
+        match behind {
+            0 => self.0 *= 1.5,
+            1 => {}
+            _ => self.0 *= 0.6,
+        }
+        self.0 = self.0.clamp(1.0, most.max(1) as f32);
+        // Far behind, the window would no longer answer.
+        if behind > 3 { 0 } else { self.0 as u32 }
+    }
 }
 
 struct Taking {
@@ -48,6 +66,7 @@ pub struct App {
     exposed: Option<(Shot, View, Option<u64>)>,
     developed: Option<(crate::film::Develop, u32)>,
     taking: Option<Taking>,
+    pace: Pace,
     saved: (mpsc::Sender<String>, mpsc::Receiver<String>),
     dragged_joint: Option<usize>,
     /// Skeleton while a joint is being dragged. Splats are bound on release.
@@ -62,7 +81,7 @@ impl App {
         Ok(Self {
             project: Project::default(),
             engine,
-            settings: Settings { speed: 4, live_samples: 256, live_size: 1100, thirds: false, paused: false },
+            settings: Settings { speed: 256, live_samples: 256, live_size: 1100, thirds: false, paused: false },
             view: View::Exposure,
             playing: false,
             selected: Some(2),
@@ -75,6 +94,7 @@ impl App {
             exposed: None,
             developed: None,
             taking: None,
+            pace: Pace(8.0),
             saved: mpsc::channel(),
             dragged_joint: None,
             draft_rest: None,
@@ -113,7 +133,8 @@ impl App {
     fn continue_picture(&mut self, ctx: &egui::Context) {
         let Some(t) = &mut self.taking else { return };
         ctx.request_repaint();
-        self.engine.expose(&mut t.film, &t.shot, View::Exposure, self.settings.speed, t.total);
+        let count = self.pace.next(self.engine.renderer.behind(), self.settings.speed);
+        self.engine.expose(&mut t.film, &t.shot, View::Exposure, count, t.total);
         if t.film.samples < t.total {
             return;
         }
@@ -216,8 +237,9 @@ impl App {
         }
         let total = self.settings.live_samples.max(4).next_multiple_of(4);
         if film.samples < total {
-            // The first look after a change needs enough instants to be readable.
-            let count = if film.samples == 0 { self.settings.speed.max(8) } else { self.settings.speed };
+            // The first look after a change needs one of the flash too.
+            let count = self.pace.next(self.engine.renderer.behind(), self.settings.speed);
+            let count = if film.samples == 0 { count.max(4) } else { count };
             self.engine.expose(film, shot, self.view, count, total);
             ctx.request_repaint();
         }

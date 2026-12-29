@@ -652,7 +652,7 @@ impl App {
             ui.add(Slider::new(&mut self.project.picture_size, 800..=7000).text("long side, pixels"));
             ui.add(Slider::new(&mut self.project.picture_samples, 64..=4096).logarithmic(true).text("instants per picture"));
             ui.separator();
-            ui.add(Slider::new(&mut self.settings.speed, 1..=64).logarithmic(true).text("instants per refresh")).on_hover_text("Lower this to leave the graphics card free for other work");
+            ui.add(Slider::new(&mut self.settings.speed, 1..=256).logarithmic(true).text("most instants per refresh")).on_hover_text("The program adds as many as the graphics card manages. Lower this to leave the graphics card free for other work");
             ui.add(Slider::new(&mut self.settings.live_samples, 32..=2048).logarithmic(true).text("live instants"));
             ui.add(Slider::new(&mut self.settings.live_size, 400..=2400).text("live long side, pixels"));
             ui.checkbox(&mut self.settings.paused, "Pause the live view");
