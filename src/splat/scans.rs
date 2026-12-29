@@ -35,7 +35,8 @@ macro_rules! scan {
     };
 }
 
-pub const SCANS: &[Scan] = &[
+// Not const: that would put the files into the program once per use.
+pub static SCANS: &[Scan] = &[
     scan!("Sculptures", "horse_statue", "Rearing horse", 4.0),
     scan!("Sculptures", "horse_head", "Horse's head", 2.0),
     scan!("Sculptures", "lion_head", "Lion's head", 2.0),
@@ -128,7 +129,7 @@ macro_rules! person {
     };
 }
 
-pub const PEOPLE: &[Person] = &[
+pub static PEOPLE: &[Person] = &[
     person!("woman_dress", "Woman in a knitted dress"),
     person!("woman_skirt", "Woman in a skirt"),
     person!("woman_suit", "Woman in a suit"),
