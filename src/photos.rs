@@ -13,16 +13,16 @@ use crate::{
 };
 use glam::{vec3, Vec3};
 
-struct Photo {
-    name: &'static str,
-    project: Project,
+pub struct Photo {
+    pub name: &'static str,
+    pub project: Project,
     /// Print so that this share of the picture is darker than that tone.
     /// None keeps the brightness of the project, for pictures with flash.
-    tone: Option<(f32, f32)>,
+    pub tone: Option<(f32, f32)>,
 }
 
 /// An empty, dark place. The first object is the stage.
-fn dark(room: f32) -> Project {
+pub fn dark(room: f32) -> Project {
     let mut p = Project::default();
     p.shot.objects.truncate(1);
     p.shot.objects[0].mesh = true;
@@ -33,20 +33,20 @@ fn dark(room: f32) -> Project {
 }
 
 /// Inside one of the rooms, without the stage.
-fn room(key: &str, light: f32) -> Project {
+pub fn room(key: &str, light: f32) -> Project {
     let mut p = dark(light);
     p.shot.objects[0] = scan(key, Vec3::ZERO, 0.0);
     p.shot.objects[0].placement = Object::from_scan(1, scans::scan(key).unwrap()).placement;
     p
 }
 
-fn add(p: &mut Project, mut o: Object) -> &mut Object {
+pub fn add(p: &mut Project, mut o: Object) -> &mut Object {
     o.id = p.next_id();
     p.shot.objects.push(o);
     p.shot.objects.last_mut().unwrap()
 }
 
-fn scan(key: &str, at: Vec3, turn: f32) -> Object {
+pub fn scan(key: &str, at: Vec3, turn: f32) -> Object {
     let mut o = Object::from_scan(1, scans::scan(key).unwrap_or_else(|| panic!("no {key}")));
     o.mesh = true;
     o.placement.position = at;
@@ -54,7 +54,7 @@ fn scan(key: &str, at: Vec3, turn: f32) -> Object {
     o
 }
 
-fn prop(prop: Prop, at: Vec3, turn: f32) -> Object {
+pub fn prop(prop: Prop, at: Vec3, turn: f32) -> Object {
     let mut o = Object::from_shelf(1, prop);
     o.mesh = prop.has_mesh();
     o.placement.position = at;
@@ -62,7 +62,7 @@ fn prop(prop: Prop, at: Vec3, turn: f32) -> Object {
     o
 }
 
-fn shape(shape: Shape, at: Vec3, turn: f32) -> Object {
+pub fn shape(shape: Shape, at: Vec3, turn: f32) -> Object {
     let mut o = Object::from_shape(1, shape);
     o.mesh = shape.has_mesh();
     o.placement.position = at;
@@ -70,7 +70,7 @@ fn shape(shape: Shape, at: Vec3, turn: f32) -> Object {
     o
 }
 
-fn person(key: &str, at: Vec3, turn: f32, motion: BodyMotion) -> Object {
+pub fn person(key: &str, at: Vec3, turn: f32, motion: BodyMotion) -> Object {
     let mut o = Object::from_person(1, scans::person(key).unwrap_or_else(|| panic!("no {key}")));
     o.mesh = true;
     o.placement.position = at;
@@ -79,18 +79,18 @@ fn person(key: &str, at: Vec3, turn: f32, motion: BodyMotion) -> Object {
     o
 }
 
-fn standing() -> BodyMotion {
+pub fn standing() -> BodyMotion {
     BodyMotion { arms_down: 0.9, ..BodyMotion::default() }
 }
 
-fn flowing(name: &str, at: Vec3) -> Object {
+pub fn flowing(name: &str, at: Vec3) -> Object {
     let mut o = Object::from_fluid(1, name);
     o.placement.position = at;
     o
 }
 
 /// An unseen lamp, as a photographer would hide one outside the picture.
-fn lamp(at: Vec3, radius: f32, stops: f32) -> Object {
+pub fn lamp(at: Vec3, radius: f32, stops: f32) -> Object {
     let mut o = Object::new(1, "Hidden lamp", Source::Light { radius });
     o.placement.position = at;
     o.opacity = 0.0;
@@ -99,7 +99,7 @@ fn lamp(at: Vec3, radius: f32, stops: f32) -> Object {
 }
 
 /// Body, lens, focal length, aperture and seconds, from where to where.
-fn camera(p: &mut Project, body: usize, lens: usize, focal: f32, f: f32, seconds: f32, from: Vec3, to: Vec3) {
+pub fn camera(p: &mut Project, body: usize, lens: usize, focal: f32, f: f32, seconds: f32, from: Vec3, to: Vec3) {
     let c = &mut p.shot.camera;
     (c.body, c.lens, c.focal, c.f_number, c.shutter) = (body, lens, focal, f, seconds);
     c.pose = Pose::look_at(from, to);
@@ -112,7 +112,7 @@ fn top(o: &Object) -> f32 {
     scans::scan(key).unwrap().cloud().bounds().1.y * o.placement.scale + o.placement.position.y
 }
 
-fn photos() -> Vec<Photo> {
+pub fn photos() -> Vec<Photo> {
     let mut all = Vec::new();
     let mut take = |name, project, tone| all.push(Photo { name, project, tone });
 
@@ -616,6 +616,7 @@ fn photos() -> Vec<Photo> {
     p.develop.film = 11;
     take("40_through_the_wall", p, Some((0.85, 0.65)));
 
+    all.extend(crate::experiments::photos());
     all
 }
 

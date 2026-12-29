@@ -2,6 +2,8 @@
 
 mod app;
 mod engine;
+#[cfg(test)]
+mod experiments;
 mod film;
 mod motion;
 mod nature;
