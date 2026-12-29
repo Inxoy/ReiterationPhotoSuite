@@ -543,7 +543,7 @@ Projects & Files saved before lamps, fluids and physics existed still open; buil
 \end{tabularx}
 \end{center}
 
-The tests of light and brightness render real pictures and are skipped on machines without a graphics card. \code{cargo test previews -- --ignored} writes a picture of every built-in object to \file{target/previews}, and \code{cargo test compare} with the same options puts splats and triangles side by side; the figures here come from them. \code{cargo test photos} takes the 40 photographs in \file{docs/photos} again, each with its project file. It measures every finished exposure and sets the scene brightness so that a chosen share of the print stays below a chosen tone. The setups are in \file{src/photos.rs}. The control panels, file dialogs and the look of a picture have no automatic test.
+The tests of light and brightness render real pictures and are skipped on machines without a graphics card. \code{cargo test previews -- --ignored} writes a picture of every built-in object to \file{target/previews}, and \code{cargo test compare} with the same options puts splats and triangles side by side; the figures here come from them. \code{cargo test photos} takes the 56 photographs in \file{docs/photos} again, each with its project file. It measures every finished exposure and sets the scene brightness so that a chosen share of the print stays below a chosen tone. The setups are in \file{src/photos.rs} and \file{src/experiments.rs}. The control panels, file dialogs and the look of a picture have no automatic test.
 
 % ---------------------------------------------------------------------
 \section{Known limits}
@@ -577,8 +577,26 @@ The tests of light and brightness render real pictures and are skipped on machin
 \medskip
 \includegraphics[width=.485\linewidth]{../../photos/21_the_barber}\hfill
 \includegraphics[width=.485\linewidth]{../../photos/16_endgame}
-\caption{Seven of the 40 photographs in \file{docs/photos}.}
+\caption{Seven of the 56 photographs in \file{docs/photos}.}
 \label{fig:photos}
+\end{figure}
+
+\begin{figure}[p]
+\centering
+\includegraphics[width=.485\linewidth]{../../photos/41_unrolled}\hfill
+\includegraphics[width=.485\linewidth]{../../photos/50_red_then_green_then_blue}
+
+\medskip
+\includegraphics[width=\linewidth]{../../photos/55_late_and_early}
+
+\medskip
+\includegraphics[width=\linewidth]{../../photos/44_seventeen_moments}
+\caption{Experiments with the time inside one exposure.
+\emph{Top left:} the slit takes $T=5$\,s to cross the frame while the camera moves sideways by one picture width, $w=d\,g/f$ for a frame of width $g$ at distance $d$, in the opposite direction. The slit then always looks along the same line in space, and a head turning behind it is laid out flat.
+\emph{Top right:} a red, a green and a blue lamp pass one after the other. What stands still receives all three.
+\emph{Middle:} with a slit moving at speed $s$ across the scene, someone walking with it at speed $v$ appears $s/(s-v)$ times as wide, and someone walking against it $s/(s+v)$ times.
+\emph{Bottom:} seventeen flashes in 1.9\,s.}
+\label{fig:experiments}
 \end{figure}
 
 \begin{thebibliography}{9}

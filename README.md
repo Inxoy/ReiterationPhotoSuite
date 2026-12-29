@@ -9,9 +9,12 @@ A photo mode for gaussian splats and 3D models, built around grainy long exposur
 <img src="docs/photos/03_vespers.jpg" width="24%" alt="A church lit by its windows">
 <img src="docs/photos/13_gone_by_midnight.jpg" width="24%" alt="A person turning to smoke">
 <img src="docs/photos/31_river_of_colours.jpg" width="24%" alt="A person in a river of colours">
+<img src="docs/photos/42_vertigo.jpg" width="32%" alt="A person at the centre of a spiral">
+<img src="docs/photos/41_unrolled.jpg" width="32%" alt="A marble head unrolled into a strip">
+<img src="docs/photos/51_bubble_chamber.jpg" width="32%" alt="Coloured sparks in curved tracks">
 </p>
 
-[40 photos taken with it](docs/photos/README.md), each with a project file to open and change.
+[56 photos taken with it](docs/photos/README.md), each with a project file to open and change.
 
 ## Running it
 

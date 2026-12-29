@@ -3,7 +3,8 @@
 Taken with Reiteration, with nothing but the objects that come with it. Each picture has a
 project file beside it (`.json`): *Open* it in the app to see how it was set up and change it.
 
-`cargo test --release photos -- --ignored` takes all of them again. They are set up in `src/photos.rs`.
+`cargo test --release photos -- --ignored` takes all of them again. They are set up in `src/photos.rs`,
+the experiments from 41 on in `src/experiments.rs`.
 
 <table><tr>
 <td width="33%" valign="top"><a href="01_whirl_in_the_cathedral.jpg"><img src="01_whirl_in_the_cathedral.jpg" alt="Whirl in the cathedral"></a><br><b>Whirl in the cathedral</b><br>A dancer turning for two seconds. <a href="01_whirl_in_the_cathedral.json">Project</a></td>
@@ -85,4 +86,35 @@ project file beside it (`.json`): *Open* it in the app to see how it was set up 
 
 <table><tr>
 <td width="33%" valign="top"><a href="40_through_the_wall.jpg"><img src="40_through_the_wall.jpg" alt="Through the wall"></a><br><b>Through the wall</b><br>A heavy ball and a loose brick wall, 1/30 s. <a href="40_through_the_wall.json">Project</a></td>
+<td width="33%" valign="top"><a href="41_unrolled.jpg"><img src="41_unrolled.jpg" alt="Unrolled"></a><br><b>Unrolled</b><br>A marble head turning behind a slit for five seconds: the whole way round it, laid flat. <a href="41_unrolled.json">Project</a></td>
+<td width="33%" valign="top"><a href="42_vertigo.jpg"><img src="42_vertigo.jpg" alt="Vertigo"></a><br><b>Vertigo</b><br>Zooming in while rolling the camera, after a moment of holding still. <a href="42_vertigo.json">Project</a></td>
+</tr></table>
+
+<table><tr>
+<td width="33%" valign="top"><a href="43_the_walls_retreat.jpg"><img src="43_the_walls_retreat.jpg" alt="The walls retreat"></a><br><b>The walls retreat</b><br>Backing away while zooming in. The person keeps their size, the cathedral does not. <a href="43_the_walls_retreat.json">Project</a></td>
+<td width="33%" valign="top"><a href="44_seventeen_moments.jpg"><img src="44_seventeen_moments.jpg" alt="Seventeen moments"></a><br><b>Seventeen moments</b><br>Seventeen flashes in one open shutter. <a href="44_seventeen_moments.json">Project</a></td>
+<td width="33%" valign="top"><a href="45_harmonograph.jpg"><img src="45_harmonograph.jpg" alt="Harmonograph"></a><br><b>Harmonograph</b><br>Seven swinging lights, each a little slower than the next. Fourteen seconds. <a href="45_harmonograph.json">Project</a></td>
+</tr></table>
+
+<table><tr>
+<td width="33%" valign="top"><a href="46_carousel.jpg"><img src="46_carousel.jpg" alt="Carousel"></a><br><b>Carousel</b><br>The camera walks around a bronze horse with the shutter open. <a href="46_carousel.json">Project</a></td>
+<td width="33%" valign="top"><a href="47_falling_up.jpg"><img src="47_falling_up.jpg" alt="Falling up"></a><br><b>Falling up</b><br>Gravity turned over. <a href="47_falling_up.json">Project</a></td>
+<td width="33%" valign="top"><a href="48_colour_field.jpg"><img src="48_colour_field.jpg" alt="Colour field"></a><br><b>Colour field</b><br>Stained glass, with the camera tilting for two seconds. <a href="48_colour_field.json">Project</a></td>
+</tr></table>
+
+<table><tr>
+<td width="33%" valign="top"><a href="49_two_faces.jpg"><img src="49_two_faces.jpg" alt="Two faces"></a><br><b>Two faces</b><br>One flash from the side, one from the front. <a href="49_two_faces.json">Project</a></td>
+<td width="33%" valign="top"><a href="50_red_then_green_then_blue.jpg"><img src="50_red_then_green_then_blue.jpg" alt="Red, then green, then blue"></a><br><b>Red, then green, then blue</b><br>Three lamps race past in turn. What stands still is white, what moves falls apart into colours. <a href="50_red_then_green_then_blue.json">Project</a></td>
+<td width="33%" valign="top"><a href="51_bubble_chamber.jpg"><img src="51_bubble_chamber.jpg" alt="Bubble chamber"></a><br><b>Bubble chamber</b><br>Sparks curling through the dark, two seconds. <a href="51_bubble_chamber.json">Project</a></td>
+</tr></table>
+
+<table><tr>
+<td width="33%" valign="top"><a href="52_ink.jpg"><img src="52_ink.jpg" alt="Ink"></a><br><b>Ink</b><br>Ink sinking around a person, on white instead of black. <a href="52_ink.json">Project</a></td>
+<td width="33%" valign="top"><a href="53_study_of_a_head.jpg"><img src="53_study_of_a_head.jpg" alt="Study of a head"></a><br><b>Study of a head</b><br>A shaking head through a swirl lens with three times its faults. <a href="53_study_of_a_head.json">Project</a></td>
+<td width="33%" valign="top"><a href="54_galaxy.jpg"><img src="54_galaxy.jpg" alt="Galaxy"></a><br><b>Galaxy</b><br>A person made of splats, taken along by a whirlpool. <a href="54_galaxy.json">Project</a></td>
+</tr></table>
+
+<table><tr>
+<td width="33%" valign="top"><a href="55_late_and_early.jpg"><img src="55_late_and_early.jpg" alt="Late and early"></a><br><b>Late and early</b><br>A slit crosses the street in six seconds. Whoever walks with it is drawn out, whoever comes towards it is squeezed. <a href="55_late_and_early.json">Project</a></td>
+<td width="33%" valign="top"><a href="56_broken_lens.jpg"><img src="56_broken_lens.jpg" alt="Broken lens"></a><br><b>Broken lens</b><br>Fairy lights at f/0.95 with five times the lens faults, while the focus is turned. <a href="56_broken_lens.json">Project</a></td>
 </tr></table>
