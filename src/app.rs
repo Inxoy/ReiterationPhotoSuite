@@ -61,6 +61,8 @@ pub struct App {
     pub view: View,
     pub playing: bool,
     pub selected: Option<u64>,
+    /// More objects that are selected with it.
+    pub also: Vec<u64>,
     /// Editing the skeleton of the selected figure.
     pub rigging: bool,
     /// Add built-in things as triangles.
@@ -75,9 +77,11 @@ pub struct App {
     pace: Pace,
     pub(crate) grab: Option<Grab>,
     pub history: History,
-    pub(crate) copied: Option<crate::project::Object>,
-    /// Just added, and not put in its place yet.
-    pub(crate) fresh: Option<u64>,
+    pub(crate) copied: Vec<crate::project::Object>,
+    /// Corner where a box to select with was begun.
+    pub(crate) band: Option<Pos2>,
+    /// Just added together, and not put in their place yet.
+    pub(crate) fresh: Vec<Vec<u64>>,
     /// The project as it is on the disk, and where.
     clean: Project,
     pub file: Option<PathBuf>,
@@ -111,8 +115,9 @@ impl App {
             clean: project.clone(),
             project,
             grab: None,
-            copied: None,
-            fresh: None,
+            copied: vec![],
+            band: None,
+            fresh: vec![],
             file: None,
             title: String::new(),
             help: false,
@@ -124,6 +129,7 @@ impl App {
             view: View::Exposure,
             playing: false,
             selected: None,
+            also: vec![],
             rigging: false,
             add_meshes: false,
             status: "Click something in the picture to select it, or press F1 for help.".into(),
@@ -232,10 +238,9 @@ impl App {
         self.clean = project.clone();
         self.project = project;
         self.file = file;
-        self.selected = None;
-        self.rigging = false;
+        self.select(None);
         self.grab = None;
-        self.fresh = None;
+        self.fresh.clear();
     }
 
     /// Is there anything that is not on the disk? Looking around in a new
@@ -353,7 +358,7 @@ impl App {
         let on_joint = self.rigging && self.edit_joints(ui, &response, frame, &painter);
         let busy = self.handle_objects(ui, &response, frame, &painter) || on_joint;
         self.navigate(ui, &response, frame.height(), !busy);
-        response.context_menu(|ui| self.object_menu(ui, self.selected));
+        response.context_menu(|ui| self.object_menu(ui));
     }
 
     /// `left`: is the left button free to look around with?
@@ -487,7 +492,7 @@ impl App {
         self.update_live(ctx);
         self.place_fresh();
         // A step to undo ends when nothing is held and nothing is being typed.
-        let busy = self.fresh.is_some() || self.grab.is_some() || ctx.wants_keyboard_input() || ctx.input(|i| i.pointer.any_down() || !i.keys_down.is_empty());
+        let busy = !self.fresh.is_empty() || self.band.is_some() || self.grab.is_some() || ctx.wants_keyboard_input() || ctx.input(|i| i.pointer.any_down() || !i.keys_down.is_empty());
         if !busy {
             self.history.settle(&self.project);
         }

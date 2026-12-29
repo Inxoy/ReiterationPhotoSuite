@@ -120,6 +120,8 @@ The live view restarts whenever the shot differs from the one being exposed. By 
 \[ \mathbf{p}' = \mathbf{e} + \mathbf{r}\,\frac{p_y - e_y}{r_y}, \]
 limited to three times the first distance (at least 12~m), because the ground runs off to infinity at the horizon. Anything else moves parallel to the picture by $z\,g/(v\,w)$ metres per point, with distance $z$, gate width $g$, image distance $v$ and picture width $w$. Shift swaps the two. Turning and sizing keep the middle of the underside in place, wherever a file has its origin.
 
+\paragraph{Several at once.} A change is worked out for one object and applied to all: the same shift, or a turn by $\alpha$ and scaling by $s$ about the middle $\mathbf{c}$ of the group's underside, $\mathbf{p}_i' = \mathbf{c} + s\,R_y(\alpha)(\mathbf{p}_i - \mathbf{c})$. Locked objects stay. An object held by a figure in the same group is left out, since it follows its holder anyway, and copied together with its holder it is held by the copy. A box drawn with the mouse selects the objects whose middle lies inside.
+
 \paragraph{Undo.} \code{History} keeps up to 200 earlier projects. A step ends when no button or key is down and no text is being typed, so a whole drag is one step. Camera position and direction are left out: looking around is no step, and undoing something does not turn the camera.
 
 \paragraph{Copies} go to the clipboard as JSON and can be pasted into another window. New objects that would be outside the picture are placed in front of the camera, and those that would stand inside another are moved aside.
@@ -544,7 +546,7 @@ Grain is added to the density of the negative, so it shows most in the middle to
 % ---------------------------------------------------------------------
 \section{Tests}
 
-\code{cargo test -j 2} runs 53 tests in about four seconds once compiled.
+\code{cargo test -j 2} runs 56 tests in about four seconds once compiled.
 
 \begin{center}
 \begin{tabularx}{\linewidth}{@{}lL@{}}
@@ -559,7 +561,7 @@ Models & glTF, OBJ and STL reading; every mesh is as large as its splats, stands
 Light & Lamps light other objects, fade with distance and go out; a plinth throws a shadow; an empty floor does not shadow itself; no clump of triangles is left out on a side where it can be seen \\
 Fluids & Every kind can be seen in a picture; the distance grid; the positions of a moving opening are remembered \\
 Physics & Things fall, rest on the ground and break; cut pieces cover the whole surface; a whole row of dominoes falls; nothing is simulated twice \\
-Window & The real window without a screen, with made-up mouse and keys: clicks select, dragging, handles, copies, undo, focus, new objects come into the picture, brightness is kept \\
+Window & The real window without a screen, with made-up mouse and keys: clicks and boxes select, dragging, handles, groups, copies, undo, focus, new objects come into the picture, brightness is kept \\
 Projects & Files saved before lamps, fluids and physics existed still open; built-in objects survive saving \\
 \bottomrule
 \end{tabularx}

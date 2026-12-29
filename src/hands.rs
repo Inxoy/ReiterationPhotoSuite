@@ -7,7 +7,7 @@ use crate::{
     splat::rig,
 };
 use eframe::egui::{self, pos2, vec2, Color32, CursorIcon, Pos2, Rect, Stroke, Vec2};
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Quat, Vec3};
 
 const AXES: [(Vec3, Color32, &str); 3] = [
     (Vec3::X, Color32::from_rgb(235, 85, 80), "x"),
@@ -30,10 +30,13 @@ pub enum Grip {
 /// An object being dragged. Everything is measured from where the drag began,
 /// so nothing drifts.
 pub struct Grab {
-    pub id: u64,
     grip: Grip,
     from: Pos2,
+    /// Of the one that lands on whole steps, and stays under the pointer.
     placement: Placement,
+    /// Everything that goes along, itself included, as it was. Last, where its
+    /// own position is counted from: a hand that holds it, or a path.
+    all: Vec<(u64, Placement, Vec3)>,
     /// Middle of the underside, in the world.
     base: Vec3,
     /// How far away the held spot is.
@@ -145,11 +148,7 @@ impl Grab {
                 }
             }
         }
-        if matches!(self.grip, Grip::Turn | Grip::Size) {
-            // About its foot, wherever the file has its origin.
-            let foot = self.placement.turn().inverse().transform_vector3(self.base - self.placement.position);
-            p.position = self.base - p.turn().transform_vector3(foot);
-        } else if steps {
+        if steps && !matches!(self.grip, Grip::Turn | Grip::Size) {
             for axis in 0..3 {
                 if (p.position[axis] - self.placement.position[axis]).abs() > 1e-4 {
                     p.position[axis] = (p.position[axis] * 10.0).round() / 10.0;
@@ -157,6 +156,27 @@ impl Grab {
             }
         }
         p
+    }
+
+    /// The same change for everything that goes along.
+    fn placements(&self, lead: Placement) -> Vec<(u64, Placement)> {
+        let (was, shift) = (self.placement, lead.position - self.placement.position);
+        let (angle, ratio) = (lead.rotation.y - was.rotation.y, lead.scale / was.scale);
+        let turn = Quat::from_rotation_y(angle.to_radians());
+        let place = |&(id, mut p, from): &(u64, Placement, Vec3)| {
+            match self.grip {
+                Grip::Body | Grip::Axis(_) => p.position += shift,
+                Grip::Turn | Grip::Size => {
+                    // About the foot of the group, wherever a file has its origin.
+                    let foot = self.base - from;
+                    p.position = foot + turn * (p.position - foot) * ratio;
+                    p.rotation.y = (p.rotation.y + angle + 180.0).rem_euclid(360.0) - 180.0;
+                    p.scale *= ratio;
+                }
+            }
+            (id, p)
+        };
+        self.all.iter().map(place).collect()
     }
 }
 
@@ -247,10 +267,14 @@ impl Handles {
         self.ring.windows(2).any(|w| to_segment(p, w[0], w[1]) < REACH * 0.8).then_some(Grip::Turn)
     }
 
-    fn draw(&self, painter: &egui::Painter, hot: Option<Grip>) {
+    fn draw_box(&self, painter: &egui::Painter) {
         for e in &self.edges {
             painter.line_segment(*e, Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 205, 90, 90)));
         }
+    }
+
+    fn draw(&self, painter: &egui::Painter, hot: Option<Grip>) {
+        self.draw_box(painter);
         let color = |grip, usual| if hot == Some(grip) { LIT } else { usual };
         let width = |grip| if hot == Some(grip) { 4.0_f32 } else { 2.0 };
         for w in self.ring.windows(2) {
@@ -299,21 +323,45 @@ impl App {
         }
     }
 
+    /// Outline of an object, or a box around several.
+    pub(crate) fn around(&self, ids: &[u64], t: f32) -> Option<(Vec3, Vec3, Mat4)> {
+        let shot = &self.project.shot;
+        if let [id] = ids {
+            return outline(&self.engine, shot, *id, t);
+        }
+        let points: Vec<Vec3> = ids.iter().filter_map(|id| outline(&self.engine, shot, *id, t)).flat_map(|(lo, hi, model)| corners(lo, hi).map(|c| model.transform_point3(c))).collect();
+        let lo = points.iter().copied().reduce(Vec3::min)?;
+        Some((lo, points.iter().copied().fold(lo, Vec3::max), Mat4::IDENTITY))
+    }
+
+    /// Selects what has its middle in the box, along with what already is.
+    fn select_in(&mut self, eye: &Eye, area: Rect, t: f32) {
+        let inside = |id: u64| {
+            let Some((lo, hi, model)) = outline(&self.engine, &self.project.shot, id, t) else { return false };
+            eye.screen(model.transform_point3((lo + hi) * 0.5)).is_some_and(|p| area.contains(p.0))
+        };
+        let found: Vec<u64> = self.project.shot.objects.iter().filter(|o| o.visible && !o.is_scenery() && inside(o.id)).map(|o| o.id).collect();
+        let mut all = self.chosen();
+        all.reverse();
+        all.extend(found);
+        self.select_all(all);
+        self.status = format!("Selected {}", self.called(&self.chosen()));
+    }
+
     /// Selecting and dragging. True while the pointer is busy with an object.
     pub(crate) fn handle_objects(&mut self, ui: &egui::Ui, response: &egui::Response, frame: Rect, painter: &egui::Painter) -> bool {
         let t = self.overlay_time();
         let eye = Eye::new(&self.project.shot, t, frame);
         let (pointer, origin, modifiers) = ui.input(|i| (i.pointer.interact_pos(), i.pointer.press_origin(), i.modifiers));
 
-        let selected = self.selected.filter(|_| !self.rigging);
-        let movable = selected.and_then(|id| self.object(id)).is_some_and(|o| o.visible && !o.locked);
-        let around = selected.filter(|_| movable).and_then(|id| outline(&self.engine, &self.project.shot, id, t));
-        let handles = around.and_then(|a| Handles::new(&eye, a));
+        let chosen = if self.rigging { vec![] } else { self.chosen() };
+        let moving: Vec<u64> = self.movable(&chosen).into_iter().filter(|id| self.object(*id).is_some_and(|o| o.visible)).collect();
+        let handles = self.around(&moving, t).and_then(|a| Handles::new(&eye, a));
 
         if response.drag_started_by(egui::PointerButton::Primary) {
             // Where the button went down; by now the pointer has moved on.
             if let Some(p) = origin {
-                self.take_hold(&eye, handles.as_ref(), p, t, modifiers.alt);
+                self.take_hold(&eye, handles.as_ref(), p, t, modifiers);
             }
         }
         if self.grab.is_some() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -322,33 +370,50 @@ impl App {
         if let (Some(grab), Some(to)) = (&self.grab, pointer) {
             if response.dragged_by(egui::PointerButton::Primary) {
                 let placement = grab.placement(&eye, to, modifiers.shift, modifiers.command);
-                let id = grab.id;
                 self.status = match grab.grip {
                     Grip::Body | Grip::Axis(_) => format!("At {:.2}, {:.2}, {:.2} m", placement.position.x, placement.position.y, placement.position.z),
                     Grip::Turn => format!("Turned to {:.0}°", placement.rotation.y),
                     Grip::Size => format!("Scale {:.2}", placement.scale),
                 };
-                if let Some(o) = self.object_mut(id) {
-                    o.placement = placement;
+                for (id, placement) in grab.placements(placement) {
+                    if let Some(o) = self.object_mut(id) {
+                        o.placement = placement;
+                    }
                 }
             }
         }
 
         // The outline may have moved just now.
-        let around = selected.filter(|_| movable).and_then(|id| outline(&self.engine, &self.project.shot, id, t));
-        let handles = around.and_then(|a| Handles::new(&eye, a));
+        let moving = if self.grab.is_some() { self.movable(&self.chosen()) } else { moving };
+        let handles = self.around(&moving, t).and_then(|a| Handles::new(&eye, a));
+        if let (Some(from), Some(to)) = (self.band, pointer) {
+            let area = Rect::from_two_pos(from, to);
+            painter.rect(area, 0.0, Color32::from_rgba_unmultiplied(255, 205, 90, 8), Stroke::new(1.0_f32, LIT));
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.band = None;
+            } else if !response.dragged_by(egui::PointerButton::Primary) {
+                self.band = None;
+                self.select_in(&eye, area, t);
+            }
+            return true;
+        }
         let held = self.grab.as_ref().map(|g| g.grip);
         let hovered = pointer.filter(|_| response.hovered() && held.is_none()).and_then(|p| handles.as_ref()?.at(p));
         if self.settings.handles {
             if response.hovered() || held.is_some() {
                 for (id, p, name) in self.marks(&eye, t) {
                     let hot = pointer.is_some_and(|q| (q - p).length() < 13.0);
-                    let color = if hot || self.selected == Some(id) { LIT } else { Color32::from_white_alpha(130) };
+                    let color = if hot || self.is_chosen(id) { LIT } else { Color32::from_white_alpha(130) };
                     painter.circle_stroke(p, 8.0, Stroke::new(1.5_f32, color));
                     painter.circle_filled(p, 2.0, color);
                     if hot {
                         painter.text(p + vec2(13.0, 0.0), egui::Align2::LEFT_CENTER, name, egui::FontId::proportional(13.0), Color32::WHITE);
                     }
+                }
+            }
+            if chosen.len() > 1 {
+                for h in chosen.iter().filter_map(|id| Handles::new(&eye, outline(&self.engine, &self.project.shot, *id, t)?)) {
+                    h.draw_box(painter);
                 }
             }
             if let Some(h) = &handles {
@@ -383,45 +448,79 @@ impl App {
             }
         } else if (response.clicked() && hovered.is_none()) || response.secondary_clicked() {
             if let Some(p) = response.interact_pointer_pos() {
-                self.selected = self.pick(&eye, p, t).0;
-                if let Some(name) = self.selected.and_then(|id| self.object(id)).map(|o| o.name.clone()) {
-                    self.status = format!("Selected {name}");
+                let hit = self.pick(&eye, p, t).0;
+                match hit {
+                    // A menu for all of them.
+                    Some(id) if response.secondary_clicked() && self.is_chosen(id) => {}
+                    Some(id) if modifiers.command => self.toggle(id),
+                    None if modifiers.command => {}
+                    _ => self.select(hit),
+                }
+                let chosen = self.chosen();
+                if !chosen.is_empty() {
+                    self.status = format!("Selected {}", self.called(&chosen));
                 }
             }
         }
         false
     }
 
-    fn take_hold(&mut self, eye: &Eye, handles: Option<&Handles>, p: Pos2, t: f32, copy: bool) {
+    fn take_hold(&mut self, eye: &Eye, handles: Option<&Handles>, p: Pos2, t: f32, modifiers: egui::Modifiers) {
         if self.rigging || !eye.frame.contains(p) {
             return;
         }
         let (id, grip, depth) = match (handles.and_then(|h| Some((h, h.at(p)?))), self.selected) {
             (Some((h, grip)), Some(id)) if self.settings.handles => (id, grip, h.depth),
             _ => {
-                let (Some(id), depth) = self.pick(eye, p, t) else { return };
+                let (Some(id), depth) = self.pick(eye, p, t) else {
+                    if modifiers.command {
+                        self.band = Some(p);
+                    }
+                    return;
+                };
                 (id, Grip::Body, depth.unwrap_or(3.0))
             }
         };
-        self.selected = Some(id);
-        if self.object(id).is_none_or(|o| o.locked) {
+        if !self.is_chosen(id) {
+            self.select(Some(id));
+        }
+        if grip == Grip::Body && self.object(id).is_none_or(|o| o.locked) {
             self.status = "This is locked in place. Unlock it with a right-click.".into();
             return;
         }
-        let Some(around) = outline(&self.engine, &self.project.shot, id, t) else { return };
+        let moving = self.movable(&self.chosen());
+        // Something held by another in the group cannot lead.
+        let Some(mut lead) = Some(id).filter(|id| moving.contains(id)).or(moving.first().copied()) else { return };
+        // The held spot belongs to one of them, the handles to all.
+        let Some(around) = self.around(if grip == Grip::Body { std::slice::from_ref(&lead) } else { &moving }, t) else { return };
         let base = foot(around);
-        let id = if copy { self.copy_of(id, Vec3::ZERO).unwrap_or(id) } else { id };
-        let Some(o) = self.object(id) else { return };
+        let part = |id: &u64| {
+            let o = self.object(*id)?;
+            // Where the engine has it, less its own position.
+            let from = if o.falls() { Vec3::ZERO } else { self.engine.model(&self.project.shot, o, t).w_axis.truncate() - o.placement.position };
+            Some((*id, o.placement, from))
+        };
+        let mut all: Vec<_> = moving.iter().filter_map(part).collect();
+        if modifiers.alt {
+            let originals = self.chosen();
+            let copies = self.copies_of(&originals, Vec3::ZERO);
+            let twin = |id: u64| originals.iter().position(|i| *i == id).map_or(id, |k| copies[k]);
+            lead = twin(lead);
+            all.iter_mut().for_each(|a| a.0 = twin(a.0));
+        }
+        let Some(o) = self.object(lead) else { return };
         let depth = if matches!(o.source, Source::Light { .. } | Source::Fluid(_)) { eye.screen(base).map_or(depth, |s| s.1) } else { depth };
-        self.grab = Some(Grab { id, grip, from: p, placement: o.placement, base, depth });
+        self.grab = Some(Grab { grip, from: p, placement: o.placement, all, base, depth });
     }
 
     /// `back` puts the object where it was.
     pub(crate) fn let_go(&mut self, back: bool) {
         let Some(grab) = self.grab.take() else { return };
         if back {
-            if let Some(o) = self.object_mut(grab.id) {
-                o.placement = grab.placement;
+            for (id, placement, _) in grab.all {
+                if let Some(o) = self.object_mut(id) {
+                    o.placement = placement;
+                }
             }
             self.status = "Put back.".into();
         }
@@ -697,7 +796,7 @@ pub mod tests {
         assert!(copy != 6 && place(&desk, copy).x > place(&desk, 6).x + 0.2);
         // Copy and paste, as the window system reports them.
         desk.frame(vec![Event::Copy]);
-        let text = serde_json::to_string(desk.app.object(copy).unwrap()).unwrap();
+        let text = serde_json::to_string(&[desk.app.object(copy).unwrap()]).unwrap();
         desk.frame(vec![Event::Paste(text)]);
         desk.frame(vec![]);
         let pasted = desk.app.selected.unwrap();
@@ -715,6 +814,94 @@ pub mod tests {
     }
 
     #[test]
+    fn several_are_selected_and_move_together() {
+        let Some(mut desk) = desk() else { return };
+        let (a, b) = (middle(&desk, 5), middle(&desk, 6));
+        desk.click(a, PointerButton::Primary);
+        desk.modifiers = Modifiers::COMMAND;
+        desk.click(b, PointerButton::Primary);
+        desk.modifiers = Modifiers::NONE;
+        assert_eq!(desk.app.chosen(), [6, 5]);
+        let (was5, was6) = (place(&desk, 5), place(&desk, 6));
+        desk.drag(b, b + vec2(40.0, -20.0));
+        let (d5, d6) = (place(&desk, 5) - was5, place(&desk, 6) - was6);
+        assert!(d6.length() > 0.1 && (d5 - d6).length() < 1e-5, "{d5} {d6}");
+        desk.key(Key::Z, Modifiers::COMMAND);
+        assert_eq!((place(&desk, 5), place(&desk, 6)), (was5, was6), "one step for both");
+
+        // Turned about their middle, and sized, the distance between them follows.
+        let handles = |desk: &Desk| {
+            let eye = Eye::new(&desk.app.project.shot, 0.0, desk.app.frame);
+            Handles::new(&eye, desk.app.around(&[5, 6], 0.0).unwrap()).unwrap()
+        };
+        let ring = handles(&desk).ring.into_iter().find(|p| handles(&desk).at(*p) == Some(Grip::Turn)).unwrap();
+        desk.drag(ring, ring + vec2(180.0, 0.0));
+        let between = place(&desk, 6) - place(&desk, 5);
+        assert!(between.x.abs() < 0.05 && (between.length() - 1.6).abs() < 0.01, "{between}");
+        for id in [5, 6] {
+            let turned = desk.app.object(id).unwrap().placement.rotation.y;
+            let before = if id == 5 { Object::from_shelf(5, Prop::Bust) } else { Object::from_shelf(6, Prop::Plinth) }.placement.rotation.y;
+            assert!((turned - before - 90.0).abs() < 1.0, "{turned}");
+        }
+        desk.key(Key::Z, Modifiers::COMMAND);
+        let h = handles(&desk);
+        desk.drag(h.size, h.size + (h.size - h.middle) * 0.25);
+        assert!(((place(&desk, 6) - place(&desk, 5)).length() - 2.0).abs() < 0.05);
+        desk.key(Key::Z, Modifiers::COMMAND);
+
+        // Copies keep their distance, and all go with one key.
+        desk.key(Key::D, Modifiers::COMMAND);
+        let copies = desk.app.chosen();
+        assert_eq!((copies.len(), desk.app.project.shot.objects.len()), (2, 5));
+        assert!(((place(&desk, copies[0]) - place(&desk, copies[1])).length() - 1.6).abs() < 1e-4);
+        desk.key(Key::Delete, Modifiers::NONE);
+        assert_eq!(desk.app.project.shot.objects.len(), 3);
+        // A click on one of them selects only that one. Ctrl takes away.
+        desk.key(Key::A, Modifiers::COMMAND);
+        assert_eq!(desk.app.chosen().len(), 2);
+        desk.click(a, PointerButton::Primary);
+        assert_eq!(desk.app.chosen(), [5]);
+        desk.modifiers = Modifiers::COMMAND;
+        desk.click(a, PointerButton::Primary);
+        desk.modifiers = Modifiers::NONE;
+        assert!(desk.app.chosen().is_empty());
+    }
+
+    #[test]
+    fn a_box_selects_what_is_inside() {
+        let Some(mut desk) = desk() else { return };
+        let (a, b, camera) = (middle(&desk, 5), middle(&desk, 6), desk.app.project.shot.camera.pose);
+        desk.modifiers = Modifiers::COMMAND;
+        desk.drag(pos2(a.x - 90.0, a.y - 190.0), pos2(a.x + 90.0, a.y + 120.0));
+        assert_eq!(desk.app.chosen(), [5]);
+        desk.drag(pos2(a.x - 90.0, a.y - 190.0), pos2(b.x + 90.0, b.y + 160.0));
+        desk.modifiers = Modifiers::NONE;
+        assert_eq!(desk.app.chosen().len(), 2);
+        assert_eq!(desk.app.project.shot.camera.pose, camera);
+        // Locked things stay when the others go.
+        desk.app.object_mut(5).unwrap().locked = true;
+        let was = place(&desk, 5);
+        desk.drag(b, b + vec2(40.0, 0.0));
+        assert!(place(&desk, 5) == was && place(&desk, 6).x > 0.85);
+    }
+
+    #[test]
+    fn what_is_held_goes_along_with_its_holder() {
+        let Some(mut desk) = Desk::new() else { return };
+        let mut lamp = Object::new(8, "Lamp", Source::Light { radius: 0.03 });
+        lamp.attach = Some(crate::project::Attach { object: 2, joint: 18 });
+        desk.app.project.shot.objects.push(lamp);
+        desk.app.select_all([8, 2]);
+        desk.frame(vec![]);
+        desk.key(Key::ArrowRight, Modifiers::SHIFT);
+        assert!((place(&desk, 2).x - 0.1).abs() < 1e-5 && place(&desk, 8) == Vec3::ZERO);
+        desk.key(Key::D, Modifiers::COMMAND);
+        let copies = desk.app.chosen();
+        let (lamp, dancer) = (desk.app.object(copies[1]).unwrap(), copies[0]);
+        assert_eq!((lamp.attach.unwrap().object, lamp.placement.position), (dancer, Vec3::ZERO));
+    }
+
+    #[test]
     fn a_double_click_focuses_and_f_looks() {
         let Some(mut desk) = desk() else { return };
         let p = middle(&desk, 5);
@@ -727,7 +914,7 @@ pub mod tests {
         let focus = desk.app.project.shot.camera.focus;
         assert!((focus - 5.0).abs() < 0.6 && focus != 5.0, "{focus}");
         desk.app.project.shot.camera.pose.yaw = 2.0;
-        desk.app.act(&desk.ctx.clone(), Action::LookAt, Some(5));
+        desk.app.act(&desk.ctx.clone(), Action::LookAt, &[5]);
         desk.frame(vec![]);
         assert!((middle(&desk, 5) - desk.app.frame.center()).length() < 30.0);
     }
@@ -738,7 +925,7 @@ pub mod tests {
         desk.app.project.shot.camera.pose = crate::optics::Pose::look_at(Vec3::new(20.0, 1.5, 3.0), Vec3::new(30.0, 1.0, 3.0));
         desk.frame(vec![]);
         let o = desk.app.object(5).unwrap().clone();
-        desk.frame(vec![Event::Paste(serde_json::to_string(&o).unwrap())]);
+        desk.frame(vec![Event::Paste(serde_json::to_string(&[&o]).unwrap())]);
         desk.frame(vec![]);
         let id = desk.app.selected.unwrap();
         assert!(desk.app.frame.contains(middle(&desk, id)));
@@ -783,6 +970,16 @@ pub mod tests {
         desk.app.help = true;
         desk.save("4_help");
         desk.app.help = false;
+        desk.app.select_all([5, 6]);
+        desk.save("7_several");
+        desk.app.select(None);
+        desk.modifiers = Modifiers::COMMAND;
+        let a = middle(&desk, 5);
+        desk.press(pos2(a.x - 90.0, a.y - 190.0), pos2(a.x + 420.0, a.y + 130.0));
+        desk.save("8_box");
+        desk.modifiers = Modifiers::NONE;
+        let e = desk.button(a, PointerButton::Primary, false);
+        desk.frame(vec![e]);
         desk.app.project = Project::default();
         desk.app.project.shot.objects.push(Object::new(8, "Lamp", Source::Light { radius: 0.03 }));
         desk.app.object_mut(8).unwrap().placement.position = Vec3::new(1.0, 1.7, 0.0);

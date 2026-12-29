@@ -26,12 +26,15 @@ use std::ops::RangeInclusive;
 const HELP: &[(&str, &[(&str, &str)])] = &[
     ("Objects", &[
         ("Click", "Select. A click on nothing selects nothing"),
+        ("Ctrl+click", "Select one more, or one less. In the list, Shift+click selects a row of them"),
+        ("Ctrl+drag beside them", "Draw a box around several"),
+        ("Ctrl+A", "Select everything"),
         ("Drag", "Move. What stands on the ground slides over it"),
         ("Shift+drag", "Lift it off the ground"),
         ("Alt+drag", "Pull out a copy"),
         ("Ctrl while dragging", "In steps of 10 cm or 15 degrees"),
         ("Arrows, ring, square", "Move along one direction, turn, change size"),
-        ("Right-click", "Everything you can do with it"),
+        ("Right-click", "Everything you can do with them"),
         ("Arrow keys, PgUp, PgDn", "Move by 1 cm, with Shift by 10 cm"),
         ("Ctrl+C, X, V, D", "Copy, cut, paste, duplicate"),
         ("Del, H, L, G", "Delete, hide, lock, set down on the ground"),
@@ -263,10 +266,12 @@ impl App {
             "Shift: lift or slide   ·   Ctrl: in steps   ·   Esc: put it back"
         } else if self.rigging {
             "Drag the joints onto the body   ·   Esc: done"
+        } else if self.band.is_some() {
+            "Let go to select what is inside   ·   Esc: leave it"
         } else if self.selected.is_some() {
-            "Drag: move   ·   Shift+drag: lift   ·   Alt+drag: copy   ·   Arrows: one direction   ·   Ring: turn   ·   Square: size   ·   Right-click: more"
+            "Drag: move   ·   Shift+drag: lift   ·   Alt+drag: copy   ·   Arrows: one direction   ·   Ring: turn   ·   Square: size   ·   Ctrl+click: select more   ·   Right-click: menu"
         } else {
-            "Click: select   ·   Drag: move an object, or look around   ·   Wheel, WASD: walk   ·   Double-click: focus   ·   F1: help"
+            "Click: select   ·   Drag: move an object, or look around   ·   Ctrl+drag: box around several   ·   Wheel, WASD: walk   ·   Double-click: focus   ·   F1: help"
         }
     }
 
@@ -348,7 +353,7 @@ impl App {
         self.object_list(ui);
         let Some(index) = self.project.shot.objects.iter().position(|o| Some(o.id) == self.selected) else {
             self.rigging = false;
-            ui.label(RichText::new("Click something in the picture, or in the list above, to change it.").weak());
+            ui.label(RichText::new("Click something in the picture, or in the list above, to change it."));
             return;
         };
         ui.separator();
@@ -474,34 +479,45 @@ impl App {
         }
         if let Some(mut o) = added {
             o.mesh = mesh && o.source.has_both();
-            self.selected = Some(o.id);
-            self.fresh = Some(o.id);
-            self.rigging = false;
+            self.select(Some(o.id));
+            self.fresh.push(vec![o.id]);
             self.project.shot.objects.push(o);
         }
 
         ui.add_space(4.0);
-        let (mut menu, mut look) = (None, None);
+        let (mut menu, mut look, mut clicked, mut chosen) = (None, None, None, self.chosen());
+        let modifiers = ui.input(|i| i.modifiers);
         for o in &mut self.project.shot.objects {
             ui.horizontal(|ui| {
                 ui.checkbox(&mut o.visible, "").on_hover_text("Show or hide");
                 let name = if o.locked { format!("{} (locked)", o.name) } else { o.name.clone() };
-                let row = ui.selectable_label(self.selected == Some(o.id), name).on_hover_text("Double-click to look at it, right-click for more");
-                if row.clicked() || row.secondary_clicked() {
-                    self.selected = Some(o.id);
-                    self.rigging = false;
+                let row = ui.selectable_label(chosen.contains(&o.id), name).on_hover_text("Double-click to look at it, right-click for more. Ctrl or Shift select several");
+                if row.clicked() || row.secondary_clicked() && !chosen.contains(&o.id) {
+                    clicked = Some(o.id);
                 }
                 if row.double_clicked() {
                     look = Some(o.id);
                 }
-                menu = menu.take().or(Some(row).filter(|r| r.context_menu_opened() || r.secondary_clicked()).map(|r| (o.id, r)));
+                menu = menu.take().or(Some(row).filter(|r| r.context_menu_opened() || r.secondary_clicked()));
             });
         }
-        if let Some((id, row)) = menu {
-            row.context_menu(|ui| self.object_menu(ui, Some(id)));
+        if let Some(id) = clicked {
+            let place = |id: u64| self.project.shot.objects.iter().position(|o| o.id == id);
+            match (self.selected.and_then(place), place(id)) {
+                (Some(a), Some(b)) if modifiers.shift => {
+                    let between = &self.project.shot.objects[a.min(b)..=a.max(b)];
+                    chosen = between.iter().map(|o| o.id).filter(|i| Some(*i) != self.selected).chain(self.selected).collect();
+                    self.select_all(chosen);
+                }
+                _ if modifiers.command => self.toggle(id),
+                _ => self.select(Some(id)),
+            }
         }
-        if look.is_some() {
-            self.act(ui.ctx(), Action::LookAt, look);
+        if let Some(row) = menu {
+            row.context_menu(|ui| self.object_menu(ui));
+        }
+        if let Some(id) = look {
+            self.act(ui.ctx(), Action::LookAt, &[id]);
         }
         let shown = self.project.shot.objects.iter().filter(|o| o.visible).count();
         if shown > MAX_OBJECTS {
@@ -521,9 +537,8 @@ impl App {
         let turn = Vec3::new(if model::is_model(&path) || kind == "spz" { 0.0 } else { 180.0 }, 0.0, 0.0);
         let id = self.project.next_id();
         self.project.shot.objects.push(Object::new(id, name, Source::File { path, turn }));
-        self.selected = Some(id);
-        self.fresh = Some(id);
-        self.rigging = false;
+        self.select(Some(id));
+        self.fresh.push(vec![id]);
     }
 
     pub(crate) fn help_window(&mut self, ctx: &egui::Context) {
@@ -551,6 +566,7 @@ impl App {
         let id = self.project.shot.objects[index].id;
         let loaded = self.engine.cloud(id).is_some();
         let bounds = matches!(self.project.shot.objects[index].source, Source::File { .. }).then(|| self.engine.cloud(id).map(|c| c.bounds())).flatten();
+        let ids = self.chosen();
         let mut action = None;
         ui.horizontal_wrapped(|ui| {
             for (name, keys, a) in [("Duplicate", "Ctrl+D", Action::Duplicate), ("Look at", "F: moves the camera to it", Action::LookAt), ("Focus", "Puts the focus of the lens on it", Action::Focus), ("Set down", "G: puts it on the ground", Action::SetDown), ("Delete", "Del", Action::Delete)] {
@@ -560,8 +576,19 @@ impl App {
             }
         });
         if action.is_some() {
-            let id = self.project.shot.objects[index].id;
-            return self.act(ui.ctx(), action.unwrap(), Some(id));
+            return self.act(ui.ctx(), action.unwrap(), &ids);
+        }
+        if ids.len() > 1 {
+            ui.label(RichText::new(self.called(&ids)).strong());
+            ui.horizontal(|ui| {
+                for (name, action) in [("Hide or show", Action::Hide), ("Lock or unlock", Action::Lock)] {
+                    if ui.button(name).clicked() {
+                        self.act(ui.ctx(), action, &ids);
+                    }
+                }
+            });
+            ui.label(RichText::new("They move, turn and change size together. Select a single one for its settings."));
+            return;
         }
         let o = &mut self.project.shot.objects[index];
         ui.horizontal(|ui| {

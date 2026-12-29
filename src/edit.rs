@@ -2,7 +2,7 @@
 
 use crate::{
     app::App,
-    hands::{foot, outline},
+    hands::foot,
     optics::Pose,
     project::{Object, Project, Source},
 };
@@ -95,8 +95,62 @@ impl App {
         self.project.shot.objects.iter_mut().find(|o| o.id == id)
     }
 
-    /// The menu of an object. Also where nothing was clicked, for pasting.
-    pub fn object_menu(&mut self, ui: &mut egui::Ui, id: Option<u64>) {
+    /// Everything that is selected, the main one first.
+    pub fn chosen(&self) -> Vec<u64> {
+        self.selected.into_iter().chain(self.also.iter().copied()).filter(|id| self.object(*id).is_some()).collect()
+    }
+
+    pub fn is_chosen(&self, id: u64) -> bool {
+        self.selected == Some(id) || self.also.contains(&id)
+    }
+
+    /// Only this one, or nothing.
+    pub fn select(&mut self, id: Option<u64>) {
+        if self.selected != id || !self.also.is_empty() {
+            self.rigging = false;
+        }
+        self.selected = id;
+        self.also.clear();
+    }
+
+    pub fn select_all(&mut self, ids: impl IntoIterator<Item = u64>) {
+        self.select(None);
+        for id in ids {
+            self.select_too(id);
+        }
+    }
+
+    fn select_too(&mut self, id: u64) {
+        if self.is_chosen(id) {
+            return;
+        }
+        // The last one is the main one: its settings are shown.
+        self.also.extend(self.selected.replace(id));
+        self.rigging = false;
+    }
+
+    /// Adds to what is selected, or takes away from it.
+    pub fn toggle(&mut self, id: u64) {
+        if !self.is_chosen(id) {
+            return self.select_too(id);
+        }
+        self.also.retain(|i| *i != id);
+        if self.selected == Some(id) {
+            self.selected = self.also.pop();
+        }
+        self.rigging = false;
+    }
+
+    /// A name for one, a number for several.
+    pub fn called(&self, ids: &[u64]) -> String {
+        match ids {
+            [id] => self.object(*id).map(|o| o.name.clone()).unwrap_or_default(),
+            _ => format!("{} objects", ids.len()),
+        }
+    }
+
+    /// The menu of what is selected. Also where nothing was clicked, for pasting.
+    pub fn object_menu(&mut self, ui: &mut egui::Ui) {
         let mut chosen = None;
         let mut entry = |ui: &mut egui::Ui, enabled: bool, name: &str, keys: &str, action: Action| {
             if ui.add_enabled(enabled, egui::Button::new(name).shortcut_text(keys)).clicked() {
@@ -105,64 +159,74 @@ impl App {
             }
         };
         ui.set_min_width(210.0);
-        let object = id.and_then(|id| self.object(id));
-        if let Some(o) = object {
-            ui.label(egui::RichText::new(&o.name).strong());
+        let ids = self.chosen();
+        let objects: Vec<&Object> = ids.iter().filter_map(|id| self.object(*id)).collect();
+        if !ids.is_empty() {
+            ui.label(egui::RichText::new(self.called(&ids)).strong());
             ui.separator();
             entry(ui, true, "Duplicate", "Ctrl+D", Action::Duplicate);
             entry(ui, true, "Copy", "Ctrl+C", Action::Copy);
             entry(ui, true, "Cut", "Ctrl+X", Action::Cut);
         }
-        entry(ui, self.copied.is_some(), "Paste", "Ctrl+V", Action::Paste);
-        if let Some(o) = object {
+        entry(ui, !self.copied.is_empty(), "Paste", "Ctrl+V", Action::Paste);
+        if !ids.is_empty() {
             entry(ui, true, "Delete", "Del", Action::Delete);
             ui.separator();
-            entry(ui, true, "Look at it", "F", Action::LookAt);
-            entry(ui, true, "Focus on it", "", Action::Focus);
-            entry(ui, !o.locked, "Set down on the ground", "G", Action::SetDown);
+            entry(ui, true, if ids.len() > 1 { "Look at them" } else { "Look at it" }, "F", Action::LookAt);
+            entry(ui, true, if ids.len() > 1 { "Focus on them" } else { "Focus on it" }, "", Action::Focus);
+            entry(ui, objects.iter().any(|o| !o.locked), "Set down on the ground", "G", Action::SetDown);
             ui.separator();
-            entry(ui, true, if o.visible { "Hide" } else { "Show" }, "H", Action::Hide);
-            entry(ui, true, if o.locked { "Unlock" } else { "Lock in place" }, "L", Action::Lock);
+            entry(ui, true, if objects.iter().any(|o| o.visible) { "Hide" } else { "Show" }, "H", Action::Hide);
+            entry(ui, true, if objects.iter().all(|o| o.locked) { "Unlock" } else { "Lock in place" }, "L", Action::Lock);
+        }
+        ui.separator();
+        if ui.add(egui::Button::new("Select everything").shortcut_text("Ctrl+A")).clicked() {
+            self.select_everything();
+            ui.close_menu();
         }
         if let Some(action) = chosen {
-            self.act(ui.ctx(), action, id);
+            self.act(ui.ctx(), action, &ids);
         }
     }
 
-    pub fn act(&mut self, ctx: &egui::Context, action: Action, id: Option<u64>) {
+    /// All that can be seen, but not what it stands in.
+    pub fn select_everything(&mut self) {
+        let ids: Vec<u64> = self.project.shot.objects.iter().filter(|o| o.visible && !o.is_scenery()).map(|o| o.id).collect();
+        self.status = format!("Selected {}", self.called(&ids));
+        self.select_all(ids);
+    }
+
+    pub fn act(&mut self, ctx: &egui::Context, action: Action, ids: &[u64]) {
         if action == Action::Paste {
-            if let Some(o) = self.copied.clone() {
-                self.paste(o);
-            }
-            return;
+            return self.paste(self.copied.clone());
         }
-        let Some(id) = id.filter(|id| self.object(*id).is_some()) else {
+        if ids.is_empty() {
             self.status = "Select something first: click it in the picture or in the list.".into();
             return;
-        };
-        let name = self.object(id).map(|o| o.name.clone()).unwrap_or_default();
-        let t = self.overlay_time();
-        let around = outline(&self.engine, &self.project.shot, id, t);
+        }
+        let name = self.called(ids);
+        let around = self.around(ids, self.overlay_time());
+        let objects = |app: &Self| -> Vec<Object> { app.project.shot.objects.iter().filter(|o| ids.contains(&o.id)).cloned().collect() };
         match action {
             Action::Paste => {}
             Action::Duplicate => {
-                let step = self.step_aside(id);
-                self.copy_of(id, step);
+                let step = self.step_aside(ids);
+                self.copies_of(ids, step);
             }
             Action::Copy | Action::Cut => {
-                self.copied = self.object(id).cloned();
+                self.copied = objects(self);
                 // As text, so that it can go to another window of the program.
-                if let Some(text) = self.copied.as_ref().and_then(|o| serde_json::to_string(o).ok()) {
+                if let Ok(text) = serde_json::to_string(&self.copied) {
                     ctx.copy_text(text);
                 }
                 if action == Action::Cut {
-                    self.delete(id);
+                    self.delete(ids);
                 }
-                self.status = format!("{} {name}. Ctrl+V pastes it.", if action == Action::Cut { "Cut" } else { "Copied" });
+                self.status = format!("{} {name}. Ctrl+V pastes.", if action == Action::Cut { "Cut" } else { "Copied" });
             }
             Action::Delete => {
-                self.delete(id);
-                self.status = format!("Deleted {name}. Ctrl+Z brings it back.");
+                self.delete(ids);
+                self.status = format!("Deleted {name}. Ctrl+Z undoes it.");
             }
             Action::LookAt => {
                 if let Some((lo, hi, model)) = around {
@@ -185,126 +249,148 @@ impl App {
                         c.focus = away;
                         self.status = format!("Focused on {name}, {away:.2} m away");
                     } else {
-                        self.status = format!("{name} is behind the camera.");
+                        self.status = "That is behind the camera.".into();
                     }
                 }
             }
             Action::SetDown => {
-                if let (Some(a), Some(o)) = (around, self.object_mut(id)) {
-                    if !o.locked {
-                        o.placement.position.y -= foot(a).y;
+                for &id in ids {
+                    let low = self.around(&[id], self.overlay_time()).map(|a| foot(a).y);
+                    if let (Some(low), Some(o)) = (low, self.object_mut(id).filter(|o| !o.locked && o.attach.is_none())) {
+                        o.placement.position.y -= low;
                     }
                 }
             }
             Action::Hide => {
-                if let Some(o) = self.object_mut(id) {
-                    o.visible = !o.visible;
-                }
+                let show = objects(self).iter().all(|o| !o.visible);
+                self.change(ids, |o| o.visible = show);
             }
             Action::Lock => {
-                if let Some(o) = self.object_mut(id) {
-                    o.locked = !o.locked;
-                }
+                let lock = objects(self).iter().any(|o| !o.locked);
+                self.change(ids, |o| o.locked = lock);
             }
         }
     }
 
-    fn delete(&mut self, id: u64) {
-        self.project.shot.objects.retain(|o| o.id != id);
-        if self.selected == Some(id) {
-            self.selected = None;
+    /// Without what is locked, and what is held by something else in the group:
+    /// that goes along by itself.
+    pub(crate) fn movable(&self, ids: &[u64]) -> Vec<u64> {
+        let free = |o: &Object| !o.locked && !o.attach.is_some_and(|a| ids.contains(&a.object));
+        ids.iter().copied().filter(|id| self.object(*id).is_some_and(free)).collect()
+    }
+
+    fn change(&mut self, ids: &[u64], mut how: impl FnMut(&mut Object)) {
+        self.project.shot.objects.iter_mut().filter(|o| ids.contains(&o.id)).for_each(&mut how);
+    }
+
+    fn delete(&mut self, ids: &[u64]) {
+        self.project.shot.objects.retain(|o| !ids.contains(&o.id));
+        self.forget_missing();
+    }
+
+    /// Drops what no longer exists from the selection.
+    fn forget_missing(&mut self) {
+        let left = self.chosen();
+        if self.selected.is_some_and(|id| !left.contains(&id)) {
             self.rigging = false;
         }
+        self.selected = left.first().copied();
+        self.also = left.into_iter().skip(1).collect();
     }
 
-    /// Far enough to the right to stand next to itself.
-    fn step_aside(&self, id: u64) -> Vec3 {
+    /// Far enough to the right to stand next to themselves.
+    fn step_aside(&self, ids: &[u64]) -> Vec3 {
         let right = self.project.shot.camera.pose.axes()[0];
         let right = Vec3::new(right.x, 0.0, right.z).normalize_or(Vec3::X);
-        let width = outline(&self.engine, &self.project.shot, id, self.overlay_time()).map_or(0.5, |(lo, hi, model)| {
-            let v = model.transform_vector3(hi - lo).abs();
-            v.dot(right.abs())
-        });
-        right * (width * 1.08).clamp(0.15, 8.0)
+        let width = self.around(ids, self.overlay_time()).map_or(0.5, |(lo, hi, model)| model.transform_vector3(hi - lo).abs().dot(right.abs()));
+        right * (width * 1.08).clamp(0.15, 12.0)
     }
 
-    /// Adds a copy of an object and selects it.
-    pub(crate) fn copy_of(&mut self, id: u64, shift: Vec3) -> Option<u64> {
-        let mut o = self.object(id)?.clone();
-        o.placement.position += shift;
-        Some(self.insert(o))
-    }
-
-    fn insert(&mut self, mut o: Object) -> u64 {
-        o.id = self.project.next_id();
-        o.name = next_name(&o.name, &self.project.shot.objects);
-        o.locked = false;
-        self.selected = Some(o.id);
-        self.rigging = false;
-        self.status = format!("Added {}", o.name);
-        let id = o.id;
-        self.project.shot.objects.push(o);
-        id
-    }
-
-    fn paste(&mut self, o: Object) {
-        if o.attach.is_some_and(|a| self.object(a.object).is_none()) {
-            self.status = "Its holder is not in this scene.".into();
-        }
-        let id = self.insert(o);
-        self.fresh = Some(id);
-    }
-
-    /// Moves something that was just added into the picture, and away from its
-    /// twin. Waits until it is loaded.
-    pub(crate) fn place_fresh(&mut self) {
-        let Some(id) = self.fresh else { return };
-        let Some(o) = self.object(id).cloned() else {
-            self.fresh = None;
-            return;
-        };
-        if o.is_scenery() || o.attach.is_some() {
-            self.fresh = None;
-            return;
-        }
-        let from_file = matches!(o.source, Source::File { .. });
-        if self.engine.bounds(id).is_none() {
-            if self.engine.loading == 0 {
-                self.fresh = None;
+    /// Adds copies of objects and selects them. In the order of `ids`.
+    pub(crate) fn copies_of(&mut self, ids: &[u64], shift: Vec3) -> Vec<u64> {
+        let originals = ids.iter().filter_map(|id| self.object(*id).cloned()).collect();
+        let new = self.insert(originals);
+        for &id in &new {
+            // What is held goes along with its holder.
+            let held = self.object(id).and_then(|o| o.attach).is_some_and(|a| new.contains(&a.object));
+            if let Some(o) = self.object_mut(id).filter(|_| !held) {
+                o.placement.position += shift;
             }
-            return;
         }
-        self.fresh = None;
-        if from_file {
-            let (lo, hi) = self.engine.bounds(id).unwrap();
+        new
+    }
+
+    fn insert(&mut self, objects: Vec<Object>) -> Vec<u64> {
+        let first = self.project.next_id();
+        let old: Vec<u64> = objects.iter().map(|o| o.id).collect();
+        let new: Vec<u64> = (first..).take(old.len()).collect();
+        for (mut o, &id) in objects.into_iter().zip(&new) {
+            o.id = id;
+            o.name = next_name(&o.name, &self.project.shot.objects);
+            o.locked = false;
+            // Copied together, a lamp stays in the hand of the copy.
+            if let Some(a) = &mut o.attach {
+                if let Some(k) = old.iter().position(|i| *i == a.object) {
+                    a.object = new[k];
+                }
+            }
+            self.project.shot.objects.push(o);
+        }
+        self.select_all(new.iter().rev().copied());
+        self.status = format!("Added {}", self.called(&new));
+        new
+    }
+
+    fn paste(&mut self, objects: Vec<Object>) {
+        if !objects.is_empty() {
+            let new = self.insert(objects);
+            self.fresh.push(new);
+        }
+    }
+
+    /// Moves what was just added into the picture, and away from its twins.
+    /// Waits until it is loaded.
+    pub(crate) fn place_fresh(&mut self) {
+        for group in std::mem::take(&mut self.fresh) {
+            let ids: Vec<u64> = group.iter().copied().filter(|id| self.object(*id).is_some_and(|o| !o.is_scenery() && o.attach.is_none())).collect();
+            if ids.iter().any(|id| self.engine.bounds(*id).is_none()) {
+                if self.engine.loading > 0 {
+                    self.fresh.push(group);
+                }
+                continue;
+            }
+            self.place(&ids);
+        }
+    }
+
+    fn place(&mut self, ids: &[u64]) {
+        for &id in ids {
+            let (Some((lo, hi)), Some(o)) = (self.engine.bounds(id), self.object_mut(id)) else { continue };
             let size = (hi - lo).max_element() * o.placement.scale;
             // Files come in any unit.
-            if !(0.05..=100.0).contains(&size) {
-                let o = self.object_mut(id).unwrap();
+            if matches!(o.source, Source::File { .. }) && !(0.05..=100.0).contains(&size) {
                 o.placement.scale *= 1.7 / size.max(1e-9);
                 o.placement.position = -Vec3::new((lo.x + hi.x) * 0.5, lo.y, (lo.z + hi.z) * 0.5) * o.placement.scale;
             }
         }
         let t = self.overlay_time();
-        let Some(around) = outline(&self.engine, &self.project.shot, id, t) else { return };
-        let (lo, hi, model) = around;
+        let Some((lo, hi, model)) = self.around(ids, t) else { return };
         let middle = model.transform_point3((lo + hi) * 0.5);
         let c = crate::engine::Engine::picture_matrix(&self.project.shot, t) * middle.extend(1.0);
         if c.w < 0.2 || c.x.abs() > c.w || c.y.abs() > c.w * 1.6 {
             let camera = &self.project.shot.camera;
             let [_, _, forward] = camera.pose.axes();
             let ahead = Vec3::new(forward.x, 0.0, forward.z).normalize_or(Vec3::NEG_Z);
-            let to = camera.pose.position + ahead * (camera.focus.clamp(1.5, 6.0) + (hi - lo).length() * model.x_axis.truncate().length() * 0.3);
-            let shift = Vec3::new(to.x - middle.x, 0.0, to.z - middle.z);
-            self.object_mut(id).unwrap().placement.position += shift;
+            let to = camera.pose.position + ahead * (camera.focus.clamp(1.5, 6.0) + model.transform_vector3(hi - lo).length() * 0.3);
+            self.change(ids, |o| o.placement.position += Vec3::new(to.x - middle.x, 0.0, to.z - middle.z));
         }
-        let step = self.step_aside(id);
+        let step = self.step_aside(ids);
         for _ in 0..30 {
-            let here = self.object(id).unwrap().placement.position;
-            if !self.project.shot.objects.iter().any(|o| o.id != id && !o.is_scenery() && (o.placement.position - here).length() < 0.05) {
+            let (new, old): (Vec<&Object>, Vec<&Object>) = self.project.shot.objects.iter().filter(|o| !o.is_scenery()).partition(|o| ids.contains(&o.id));
+            if !new.iter().any(|n| old.iter().any(|o| (o.placement.position - n.placement.position).length() < 0.05)) {
                 break;
             }
-            self.object_mut(id).unwrap().placement.position += step;
+            self.change(ids, |o| o.placement.position += step);
         }
     }
 
@@ -312,10 +398,7 @@ impl App {
         self.let_go(false);
         if self.history.step(&mut self.project, back) {
             self.status = if back { "Undone." } else { "Done again." }.into();
-            if self.selected.is_some_and(|id| self.object(id).is_none()) {
-                self.selected = None;
-                self.rigging = false;
-            }
+            self.forget_missing();
         } else {
             self.status = if back { "Nothing to undo." } else { "Nothing to do again." }.into();
         }
@@ -346,6 +429,9 @@ impl App {
         if hit(ctrl, Key::Z) {
             self.undo(true);
         }
+        if hit(ctrl, Key::A) {
+            self.select_everything();
+        }
         if hit(ctrl, Key::N) {
             self.new_project();
         }
@@ -359,26 +445,26 @@ impl App {
             (Modifiers::NONE, Key::L, Action::Lock),
         ] {
             if hit(modifiers, key) {
-                self.act(ctx, action, self.selected);
+                self.act(ctx, action, &self.chosen());
             }
         }
         let events = ctx.input(|i| i.events.clone());
         for event in events {
             match event {
-                egui::Event::Copy => self.act(ctx, Action::Copy, self.selected),
-                egui::Event::Cut => self.act(ctx, Action::Cut, self.selected),
-                egui::Event::Paste(text) => match serde_json::from_str::<Object>(&text) {
-                    Ok(o) => {
-                        self.copied = Some(o.clone());
-                        self.paste(o);
+                egui::Event::Copy => self.act(ctx, Action::Copy, &self.chosen()),
+                egui::Event::Cut => self.act(ctx, Action::Cut, &self.chosen()),
+                egui::Event::Paste(text) => match serde_json::from_str::<Vec<Object>>(&text) {
+                    Ok(objects) => {
+                        self.copied = objects.clone();
+                        self.paste(objects);
                     }
                     Err(_) => self.status = "The clipboard holds nothing from this program.".into(),
                 },
                 _ => {}
             }
         }
-        if self.grab.is_none() && hit(Modifiers::NONE, Key::Escape) {
-            if self.rigging { self.rigging = false } else { self.selected = None }
+        if self.grab.is_none() && self.band.is_none() && hit(Modifiers::NONE, Key::Escape) {
+            if self.rigging { self.rigging = false } else { self.select(None) }
         }
         self.nudge(ctx);
     }
@@ -396,9 +482,8 @@ impl App {
         let [right, _, forward] = self.project.shot.camera.pose.axes();
         let flat = |v: Vec3| Vec3::new(v.x, 0.0, v.z).normalize_or(Vec3::ZERO);
         let step = (flat(right) * d.x + Vec3::Y * d.y + flat(forward) * d.z) * if fast { 0.1 } else { 0.01 };
-        if let Some(o) = self.selected.and_then(|id| self.object_mut(id)).filter(|o| !o.locked) {
-            o.placement.position += step;
-        }
+        let ids = self.movable(&self.chosen());
+        self.change(&ids, |o| o.placement.position += step);
     }
 }
 

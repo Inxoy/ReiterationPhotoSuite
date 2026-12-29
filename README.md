@@ -89,6 +89,8 @@ The line at the bottom of the window says what the mouse can do at that point. F
 | Objects | |
 | --- | --- |
 | Click | Select. The stage and rooms are scenery: select them in the list |
+| Ctrl+click, Ctrl+A | Select one more or one less, or everything. In the list, Shift+click selects a row |
+| Ctrl+drag beside them | Draw a box around several |
 | Drag | Move. Things on the ground slide over it, others follow the pointer |
 | Shift+drag | Lift off the ground |
 | Alt+drag | Pull out a copy |
@@ -99,6 +101,8 @@ The line at the bottom of the window says what the mouse can do at that point. F
 | Ctrl+C, X, V, D, Del | Copy, cut, paste, duplicate, delete |
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | H, L, G | Hide, lock in place, set down on the ground |
+
+Several selected objects move, turn and change size as one group, and are copied and deleted together. Their other settings are changed one object at a time.
 
 | Camera | |
 | --- | --- |
@@ -129,4 +133,4 @@ All drawing, lighting, shadows, posing, water, smoke and developing run on the g
 - At most 16 points of light. Light tubes, fairy lights, windows and large chandeliers use 4 each.
 - Water does not fill things or push them, and has no reflections. Things in its way count where they are in the middle of the exposure.
 - Falling things collide as if wrapped tightly in paper, so a ring has no hole. Broken pieces are hollow. People do not fall.
-- At most 64 visible objects and 4 flows per object. One object can be selected at a time.
+- At most 64 visible objects and 4 flows per object.
