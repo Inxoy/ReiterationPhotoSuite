@@ -9,6 +9,7 @@ struct Camera {
     // The first one without brightness ends the list.
     lamps0: array<vec4f, 16>,
     lamps1: array<vec4f, 16>,
+    lamp_tint: array<vec4f, 16>,
     lamp_info: array<vec4f, 16>,    // nearest thing that casts a shadow, casts any
     turn: vec4f,        // how the shadow cubes are turned, new for every instant
 };

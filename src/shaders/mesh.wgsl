@@ -66,7 +66,7 @@ fn fragment(v: Varying) -> @location(0) vec4f {
     color *= 1.0 + object.look.z * pow(min(peak, 1.0), 4.0);
 
     let to_eye = camera.eye.xyz - v.place;
-    var light = camera.viewport.z * object.look.w;
+    var light = camera.viewport.z * object.look.w * unpack4x8unorm(object.counts.x).rgb;
     if (v.even >= 0.0) {
         // Both sides can be seen. The flat triangle tells which one this is.
         var flat_normal = normalize(cross(px, py));
@@ -86,10 +86,10 @@ fn fragment(v: Varying) -> @location(0) vec4f {
 
         let d2 = dot(to_eye, to_eye);
         let flash = camera.viewport.w * max(dot(n, to_eye), 0.0) / sqrt(max(d2, 1e-12)) / max(d2, 0.09);
-        light = camera.viewport.z * camera.eye.w * mix(studio_light(n), 1.0, min(v.even, 1.0)) + flash;
+        light = vec3f(camera.viewport.z * camera.eye.w * mix(studio_light(n), 1.0, min(v.even, 1.0)) + flash);
         if (v.even >= 2.0) {
             // Some sets come with their own pool of light.
-            light = camera.viewport.z * camera.eye.w * (v.even - 2.0) + flash;
+            light = vec3f(camera.viewport.z * camera.eye.w * (v.even - 2.0) + flash);
         }
         if (camera.viewport.z > 0.0) {
             let slice = slice_of(object);
@@ -108,7 +108,7 @@ fn fragment(v: Varying) -> @location(0) vec4f {
                 }
                 // Look from a texel above the surface, or it would shadow itself.
                 if (reaches(i, flat_normal * (0.003 + 0.01 * l) - to_lamp)) {
-                    light += lamp.w * slant / (l2 + 0.0025);
+                    light += camera.lamp_tint[i].rgb * lamp.w * slant / (l2 + 0.0025);
                 }
             }
         }

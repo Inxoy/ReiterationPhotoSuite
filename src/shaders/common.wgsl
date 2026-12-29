@@ -36,7 +36,7 @@ struct Object {
     fx: vec4f,          // drag seconds, wind metres, gust rate, splat scale
     wind: vec4f,        // xyz direction
     look: vec4f,        // gain, opacity, highlight boost, power of glowing splats
-    counts: vec4u,      // unused, flows, sample seed, id
+    counts: vec4u,      // colour of the glow, flows, sample seed, id
     flows: array<Flow, 4>,
 };
 

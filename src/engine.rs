@@ -280,7 +280,7 @@ impl Engine {
         let (dw, dh) = Renderer::draw_size(film);
         let lit = !is_flash;
         // Lamps are out while the flash fires.
-        let [lamps0, lamps1, lamp_info] = if lit { self.lamps(shot, t0, t1, index) } else { [[[0.0; 4]; MAX_LAMPS]; 3] };
+        let [lamps0, lamps1, lamp_tint, lamp_info] = if lit { self.lamps(shot, t0, t1, index) } else { [[[0.0; 4]; MAX_LAMPS]; 4] };
         let [z, around, spin, _] = quasi_random(index.wrapping_add(1));
         let (z, around, spin) = (z * 2.0 - 1.0, around * std::f32::consts::TAU, spin * std::f32::consts::TAU);
         let axis = (Vec2::from_angle(around) * (1.0 - z * z).sqrt()).extend(z);
@@ -291,6 +291,7 @@ impl Engine {
             eye: a.pose.position.extend(shot.light.room.exp2()).to_array(),
             lamps0,
             lamps1,
+            lamp_tint,
             lamp_info,
             turn: Quat::from_rotation_arc(Vec3::Z, axis).mul_quat(Quat::from_rotation_z(spin)).to_array(),
         };
@@ -315,8 +316,8 @@ impl Engine {
 
     /// Everything that throws light: at the start and end of the slice, and
     /// how it casts shadows.
-    fn lamps(&self, shot: &Shot, t0: f32, t1: f32, index: u32) -> [[[f32; 4]; MAX_LAMPS]; 3] {
-        let mut out = [[[0.0; 4]; MAX_LAMPS]; 3];
+    fn lamps(&self, shot: &Shot, t0: f32, t1: f32, index: u32) -> [[[f32; 4]; MAX_LAMPS]; 4] {
+        let mut out = [[[0.0; 4]; MAX_LAMPS]; 4];
         let mut n = 0;
         for (o, _) in self.drawn(shot) {
             let Some(throw) = o.throw else { continue };
@@ -333,8 +334,9 @@ impl Engine {
                 // A ball of radiance L and radius r lights a wall at distance d with L (r/d)^2.
                 out[0][n] = (a.transform_point3(p) + shift).extend(power * r * r).to_array();
                 out[1][n] = (b.transform_point3(p) + shift).extend(power * r * r).to_array();
+                out[2][n] = o.tint.extend(0.0).to_array();
                 // Twice its radius leaves out the glass and the wick.
-                out[2][n] = [(2.0 * r * scale).max(0.002), o.shadows as u32 as f32, 0.0, 0.0];
+                out[3][n] = [(2.0 * r * scale).max(0.002), o.shadows as u32 as f32, 0.0, 0.0];
                 n += 1;
             }
         }
@@ -358,7 +360,7 @@ impl Engine {
             fx: [follow.drag, if resting { 0.0 } else { follow.wind }, follow.gusts, o.splat_scale],
             wind: follow.wind_direction.normalize_or_zero().extend(0.0).to_array(),
             look: [o.gain.exp2(), o.opacity, o.highlights, o.emission.exp2()],
-            counts: [0, active.len() as u32, index, o.id as u32],
+            counts: [packed(o.tint), active.len() as u32, index, o.id as u32],
             flows,
         }
     }
@@ -368,6 +370,12 @@ impl Engine {
         let s = shot.moves.at(&shot.camera, t, shot.camera.window());
         shot.camera.view_projection(&s.pose, s.focal, s.focus, Vec2::ZERO, Vec2::ZERO, 1.0)
     }
+}
+
+/// A colour in one word, as `unpack4x8unorm` reads it.
+fn packed(c: Vec3) -> u32 {
+    let c = (c.clamp(Vec3::ZERO, Vec3::ONE) * 255.0).round();
+    u32::from_le_bytes([c.x as u8, c.y as u8, c.z as u8, 255])
 }
 
 /// Step through 0..n in golden-ratio strides: a permutation whose every prefix

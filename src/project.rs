@@ -73,6 +73,10 @@ fn yes() -> bool {
     true
 }
 
+fn white() -> Vec3 {
+    Vec3::ONE
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Object {
     pub id: u64,
@@ -89,6 +93,9 @@ pub struct Object {
     pub flows: Vec<Flow>,
     /// Stops above scene white, for the parts that glow.
     pub emission: f32,
+    /// Colour of the glow, and of the light it throws.
+    #[serde(default = "white")]
+    pub tint: Vec3,
     /// Light thrown on other objects, in stops above what a glowing ball of this
     /// size would really give. `None` only draws the glow.
     pub throw: Option<f32>,
@@ -117,6 +124,7 @@ impl Object {
             figure: None,
             flows: Vec::new(),
             emission: 6.0,
+            tint: Vec3::ONE,
             throw: None,
             shadows: true,
             gain: 0.0,
@@ -358,6 +366,7 @@ mod tests {
             o.as_object_mut().unwrap().remove("throw").unwrap();
             o.as_object_mut().unwrap().remove("shadows").unwrap();
             o.as_object_mut().unwrap().remove("mesh").unwrap();
+            o.as_object_mut().unwrap().remove("tint").unwrap();
         }
         assert_eq!(serde_json::from_value::<Project>(old).unwrap(), Project::default());
     }

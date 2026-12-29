@@ -16,7 +16,7 @@ pub const MAX_OBJECTS: usize = 24;
 /// Most lamps that can light a scene.
 pub const MAX_LAMPS: usize = 16;
 const SLOT: u64 = 256;
-const CAMERA_SLOT: u64 = 1024;
+const CAMERA_SLOT: u64 = 1280;
 /// 4 x 4 lamps of 3 x 2 sides of 256 texels, as in camera.wgsl.
 const SHADOW_SIZE: [u32; 2] = [3072, 2048];
 const OBJECT_SLOT: u64 = 512;
@@ -86,6 +86,7 @@ pub struct CameraUniform {
     pub eye: [f32; 4],
     pub lamps0: [[f32; 4]; MAX_LAMPS],
     pub lamps1: [[f32; 4]; MAX_LAMPS],
+    pub lamp_tint: [[f32; 4]; MAX_LAMPS],
     /// Nearest distance that casts a shadow; does it cast any?
     pub lamp_info: [[f32; 4]; MAX_LAMPS],
     pub turn: [f32; 4],
@@ -126,7 +127,7 @@ struct ScatterUniform {
 const _: () = {
     assert!(std::mem::size_of::<BaseSplat>() == 64);
     assert!(std::mem::size_of::<ObjectUniform>() == 480);
-    assert!(std::mem::size_of::<CameraUniform>() == 944);
+    assert!(std::mem::size_of::<CameraUniform>() == 1200);
     assert!(std::mem::size_of::<LensUniform>() as u64 <= SLOT);
 };
 

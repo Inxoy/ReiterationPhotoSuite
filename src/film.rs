@@ -1,4 +1,4 @@
-//! Black and white film, filters and paper. Everything here acts after the
+//! Film in black and white and in colour, filters and paper. Everything here acts after the
 //! exposure, so it can be changed without exposing again.
 
 use crate::optics::Camera;
@@ -16,24 +16,31 @@ pub struct Film {
     pub rms: f32,
     /// Size of a grain clump, microns.
     pub grain_um: f32,
-    /// Response to linear red, green, blue. Sums to 1.
+    /// Response to linear red, green, blue. Sums to 1 in black and white; in
+    /// colour it is the balance of the three layers.
     pub spectral: [f32; 3],
+    /// Purity of the colours. Zero is black and white film.
+    pub saturation: f32,
     /// Reciprocity: metered time t acts like t^(1/p) beyond one second.
     pub reciprocity: f32,
     pub halation: f32,
 }
 
 pub const FILMS: &[Film] = &[
-    Film { name: "Cubic 400 (HP5 type)", iso: 400.0, gamma: 0.62, range: 2.2, rms: 16.0, grain_um: 11.0, spectral: [0.30, 0.42, 0.28], reciprocity: 1.31, halation: 0.015 },
-    Film { name: "Gritty 400 (Tri-X type)", iso: 400.0, gamma: 0.70, range: 2.3, rms: 17.0, grain_um: 13.0, spectral: [0.33, 0.39, 0.28], reciprocity: 1.54, halation: 0.02 },
-    Film { name: "Fast 3200 (Delta 3200 type)", iso: 3200.0, gamma: 0.66, range: 2.0, rms: 26.0, grain_um: 19.0, spectral: [0.34, 0.38, 0.28], reciprocity: 1.33, halation: 0.03 },
-    Film { name: "Classic 125 (FP4 type)", iso: 125.0, gamma: 0.62, range: 2.3, rms: 11.0, grain_um: 8.0, spectral: [0.28, 0.42, 0.30], reciprocity: 1.26, halation: 0.012 },
-    Film { name: "Tabular 100 (T-Max type)", iso: 100.0, gamma: 0.65, range: 2.5, rms: 8.0, grain_um: 5.0, spectral: [0.33, 0.40, 0.27], reciprocity: 1.15, halation: 0.008 },
-    Film { name: "Night 100 (Acros type)", iso: 100.0, gamma: 0.63, range: 2.4, rms: 7.0, grain_um: 5.0, spectral: [0.24, 0.46, 0.30], reciprocity: 1.03, halation: 0.008 },
-    Film { name: "Slow 50 (Pan F type)", iso: 50.0, gamma: 0.74, range: 2.5, rms: 7.0, grain_um: 5.0, spectral: [0.29, 0.42, 0.29], reciprocity: 1.33, halation: 0.01 },
-    Film { name: "Ortho 80 (blind to red)", iso: 80.0, gamma: 0.75, range: 2.3, rms: 9.0, grain_um: 7.0, spectral: [0.02, 0.50, 0.48], reciprocity: 1.25, halation: 0.02 },
-    Film { name: "Surveillance 200 (near infrared, no anti-halation)", iso: 200.0, gamma: 0.78, range: 2.3, rms: 15.0, grain_um: 12.0, spectral: [0.62, 0.28, 0.10], reciprocity: 1.43, halation: 0.14 },
-    Film { name: "Surveillance 1600 (pushed newsprint)", iso: 1600.0, gamma: 0.95, range: 2.1, rms: 32.0, grain_um: 24.0, spectral: [0.36, 0.38, 0.26], reciprocity: 1.45, halation: 0.06 },
+    Film { name: "Cubic 400 (HP5 type)", iso: 400.0, gamma: 0.62, range: 2.2, rms: 16.0, grain_um: 11.0, spectral: [0.30, 0.42, 0.28], saturation: 0.0, reciprocity: 1.31, halation: 0.015 },
+    Film { name: "Gritty 400 (Tri-X type)", iso: 400.0, gamma: 0.70, range: 2.3, rms: 17.0, grain_um: 13.0, spectral: [0.33, 0.39, 0.28], saturation: 0.0, reciprocity: 1.54, halation: 0.02 },
+    Film { name: "Fast 3200 (Delta 3200 type)", iso: 3200.0, gamma: 0.66, range: 2.0, rms: 26.0, grain_um: 19.0, spectral: [0.34, 0.38, 0.28], saturation: 0.0, reciprocity: 1.33, halation: 0.03 },
+    Film { name: "Classic 125 (FP4 type)", iso: 125.0, gamma: 0.62, range: 2.3, rms: 11.0, grain_um: 8.0, spectral: [0.28, 0.42, 0.30], saturation: 0.0, reciprocity: 1.26, halation: 0.012 },
+    Film { name: "Tabular 100 (T-Max type)", iso: 100.0, gamma: 0.65, range: 2.5, rms: 8.0, grain_um: 5.0, spectral: [0.33, 0.40, 0.27], saturation: 0.0, reciprocity: 1.15, halation: 0.008 },
+    Film { name: "Night 100 (Acros type)", iso: 100.0, gamma: 0.63, range: 2.4, rms: 7.0, grain_um: 5.0, spectral: [0.24, 0.46, 0.30], saturation: 0.0, reciprocity: 1.03, halation: 0.008 },
+    Film { name: "Slow 50 (Pan F type)", iso: 50.0, gamma: 0.74, range: 2.5, rms: 7.0, grain_um: 5.0, spectral: [0.29, 0.42, 0.29], saturation: 0.0, reciprocity: 1.33, halation: 0.01 },
+    Film { name: "Ortho 80 (blind to red)", iso: 80.0, gamma: 0.75, range: 2.3, rms: 9.0, grain_um: 7.0, spectral: [0.02, 0.50, 0.48], saturation: 0.0, reciprocity: 1.25, halation: 0.02 },
+    Film { name: "Surveillance 200 (near infrared, no anti-halation)", iso: 200.0, gamma: 0.78, range: 2.3, rms: 15.0, grain_um: 12.0, spectral: [0.62, 0.28, 0.10], saturation: 0.0, reciprocity: 1.43, halation: 0.14 },
+    Film { name: "Surveillance 1600 (pushed newsprint)", iso: 1600.0, gamma: 0.95, range: 2.1, rms: 32.0, grain_um: 24.0, spectral: [0.36, 0.38, 0.26], saturation: 0.0, reciprocity: 1.45, halation: 0.06 },
+    Film { name: "Colour 160, natural (Portra type)", iso: 160.0, gamma: 0.60, range: 2.4, rms: 7.0, grain_um: 6.0, spectral: [1.02, 1.0, 0.97], saturation: 1.05, reciprocity: 1.25, halation: 0.012 },
+    Film { name: "Colour 400, warm (Gold type)", iso: 400.0, gamma: 0.66, range: 2.3, rms: 12.0, grain_um: 9.0, spectral: [1.10, 1.0, 0.84], saturation: 1.2, reciprocity: 1.3, halation: 0.02 },
+    Film { name: "Colour 50, vivid (Velvia type)", iso: 50.0, gamma: 0.80, range: 2.6, rms: 6.0, grain_um: 5.0, spectral: [1.0, 1.0, 1.03], saturation: 1.5, reciprocity: 1.35, halation: 0.008 },
+    Film { name: "Colour 800, night (tungsten, no anti-halation)", iso: 800.0, gamma: 0.64, range: 2.3, rms: 15.0, grain_um: 11.0, spectral: [0.82, 1.0, 1.30], saturation: 1.15, reciprocity: 1.3, halation: 0.12 },
 ];
 
 pub const FILTERS: &[(&str, [f32; 3])] = &[
@@ -119,6 +126,7 @@ impl Develop {
             spectral[c] = film.spectral[c] * filter[c];
         }
         let passed: f32 = spectral.iter().sum();
+        let passed = if film.saturation > 0.0 { passed / 3.0 } else { passed };
         let filter_gain = if self.filter_compensate { 1.0 / passed.max(1e-4) } else { 1.0 };
         let exposure = self.exposure_error(cam, scene_ev).exp2() * filter_gain;
 
@@ -147,7 +155,7 @@ impl Develop {
                 samples.max(1.0),
                 0.0,
             ],
-            size: [width as f32, height as f32, 0.0, 0.0],
+            size: [width as f32, height as f32, film.saturation, 0.0],
             shadow_tone: [tone.1[0], tone.1[1], tone.1[2], 0.0],
             light_tone: [tone.2[0], tone.2[1], tone.2[2], 0.0],
         }
