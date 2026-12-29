@@ -71,6 +71,11 @@ fn on_shelf(model: Option<Model>, key: &str, messages: &mut Vec<String>) -> Opti
     model
 }
 
+/// Does it need posing again for every instant?
+fn moves(o: &Object) -> bool {
+    o.figure.is_some() || !o.flows.is_empty() || o.attach.is_some() || o.path.kind != crate::motion::path::PathKind::Still || o.falls() || matches!(o.source, Source::Fluid(_))
+}
+
 impl Engine {
     pub fn new(renderer: Renderer) -> Self {
         let (sender, receiver) = mpsc::channel();
@@ -273,7 +278,8 @@ impl Engine {
             .drawn(shot)
             .map(|(o, gpu)| DrawObject {
                 gpu,
-                moves: o.figure.is_some() || !o.flows.is_empty() || o.attach.is_some() || o.path.kind != crate::motion::path::PathKind::Still || o.falls() || matches!(o.source, Source::Fluid(_)),
+                moves: moves(o),
+                rigid: o.figure.is_none() && o.flows.is_empty() && self.loadouts[&o.id].pieces.is_none() && !matches!(o.source, Source::Fluid(_)),
             })
             .collect();
         while left > 0 {
@@ -343,9 +349,12 @@ impl Engine {
         };
         let (dw, dh) = Renderer::draw_size(film);
         let lit = !is_flash;
+        // Instants that share their shadows need the same lamps.
+        let still = !self.drawn(shot).any(|(o, _)| moves(o));
+        let shade = if still { index / SHARE } else { index };
         // Lamps are out while the flash fires.
-        let [lamps0, lamps1, lamp_tint, lamp_info] = if lit { self.lamps(shot, t0, t1, index) } else { [[[0.0; 4]; MAX_LAMPS]; 4] };
-        let [z, around, spin, _] = quasi_random(index.wrapping_add(1));
+        let [lamps0, lamps1, lamp_tint, lamp_info] = if lit { self.lamps(shot, t0, t1, shade) } else { [[[0.0; 4]; MAX_LAMPS]; 4] };
+        let [z, around, spin, _] = quasi_random(shade.wrapping_add(1));
         let (z, around, spin) = (z * 2.0 - 1.0, around * std::f32::consts::TAU, spin * std::f32::consts::TAU);
         let axis = (Vec2::from_angle(around) * (1.0 - z * z).sqrt()).extend(z);
         let camera = CameraUniform {

@@ -5,10 +5,17 @@ mod pipelines;
 use crate::splat::{mesh::{Mesh, Model}, Cloud, Skin};
 use anyhow::{ensure, Context, Result};
 use bytemuck::{Pod, Zeroable};
-use glam::Mat4;
+use glam::{Mat4, Quat, Vec3, Vec4};
 use half::f16;
 use pipelines::Pipelines;
-use std::sync::Arc;
+use std::{
+    cell::Cell,
+    ops::Range,
+    sync::{
+        atomic::{AtomicU32, Ordering},
+        Arc,
+    },
+};
 
 /// Most instants handed to the GPU in one submission.
 pub const MAX_BATCH: usize = 32;
@@ -25,6 +32,9 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const VIEW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const PRINT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 const WORKGROUP: u32 = 256;
+/// Instants that share their shadows while nothing moves. Four, so that the
+/// one that belongs to the flash does not break up a group.
+pub const SHARE: u32 = 4;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -140,8 +150,16 @@ pub struct GpuObject {
     draw_group: wgpu::BindGroup,
 }
 
+/// Neighbouring triangles, and a ball around them in the space of the object.
+struct Clump {
+    indices: Range<u32>,
+    middle: Vec3,
+    radius: f32,
+}
+
 struct GpuPart {
-    indices: std::ops::Range<u32>,
+    indices: Range<u32>,
+    clumps: Vec<Clump>,
     pictures: wgpu::BindGroup,
 }
 
@@ -170,6 +188,8 @@ pub struct DrawObject<'a> {
     pub gpu: &'a GpuModel,
     /// Does it need posing again for every instant?
     pub moves: bool,
+    /// Does it keep its shape, so that its model matrices tell where all of it is?
+    pub rigid: bool,
 }
 
 /// One instant of the exposure, ready to draw.
@@ -182,6 +202,7 @@ pub struct Instant {
 
 /// A sheet of film: the running sum of instants, and everything sized to it.
 pub struct Film {
+    id: u32,
     pub width: u32,
     pub height: u32,
     pub samples: u32,
@@ -211,6 +232,11 @@ pub struct Renderer {
     shadow_group: wgpu::BindGroup,
     shadow_view: wgpu::TextureView,
     empty_track: wgpu::Buffer,
+    /// The film and the group of instants that the shadows were drawn for.
+    shadows_of: Cell<Option<(u32, u32)>>,
+    films: Cell<u32>,
+    /// Submissions that the graphics card has not finished.
+    busy: Arc<AtomicU32>,
 }
 
 fn slot(buffer: &wgpu::Buffer, size: usize) -> wgpu::BindingResource<'_> {
@@ -264,7 +290,7 @@ impl Renderer {
             usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
-        Self { device, queue, pipes, cameras, lenses, objects, scatter, develop, camera_group, shadow_group, shadow_view, empty_track }
+        Self { device, queue, pipes, cameras, lenses, objects, scatter, develop, camera_group, shadow_group, shadow_view, empty_track, shadows_of: Cell::new(None), films: Cell::new(0), busy: Arc::default() }
     }
 
     fn storage(&self, label: &str, bytes: &[u8]) -> wgpu::Buffer {
@@ -305,9 +331,11 @@ impl Renderer {
             Ok(buffer)
         };
         let uv = filled("places in the picture", bytemuck::cast_slice(&mesh.uv), wgpu::BufferUsages::VERTEX)?;
-        let indices = filled("triangles", bytemuck::cast_slice(&mesh.indices), wgpu::BufferUsages::INDEX)?;
+        let mut order = mesh.indices.clone();
+        let clumps: Vec<Vec<Clump>> = mesh.parts.iter().map(|part| clumps(mesh, part.indices.clone(), &mut order)).collect();
+        let indices = filled("triangles", bytemuck::cast_slice(&order), wgpu::BufferUsages::INDEX)?;
         let mut parts = Vec::new();
-        for part in &mesh.parts {
+        for (part, clumps) in mesh.parts.iter().zip(clumps) {
             let color = self.picture(part.color.as_ref(), [255; 4], wgpu::TextureFormat::Rgba8UnormSrgb, part.levels)?;
             let relief = self.picture(part.relief.as_ref(), [128, 128, 255, 255], wgpu::TextureFormat::Rgba8Unorm, part.levels)?;
             let pictures = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -319,7 +347,7 @@ impl Renderer {
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.pipes.repeat) },
                 ],
             });
-            parts.push(GpuPart { indices: part.indices.clone(), pictures });
+            parts.push(GpuPart { indices: part.indices.clone(), clumps, pictures });
         }
         Ok(GpuMesh { corners, uv, indices, parts })
     }
@@ -504,8 +532,9 @@ impl Renderer {
             ],
         });
         let print = view(&texture("print", width, height, VIEW_FORMAT, Use::RENDER_ATTACHMENT | Use::TEXTURE_BINDING));
+        self.films.set(self.films.get() + 1);
         Ok(Film {
-            width, height, samples: 0, draw_width, draw_height, instant, instant_view, depth_view, sum_group, small,
+            id: self.films.get(), width, height, samples: 0, draw_width, draw_height, instant, instant_view, depth_view, sum_group, small,
             scatter_groups, develop_group, view: print,
         })
     }
@@ -513,6 +542,18 @@ impl Renderer {
     /// Size the scene is actually drawn at, including the overscan.
     pub fn draw_size(film: &Film) -> (u32, u32) {
         (film.draw_width, film.draw_height)
+    }
+
+    /// Wait until the graphics card has done everything.
+    #[cfg(test)]
+    pub fn finish(&self) {
+        self.device.poll(wgpu::Maintain::Wait);
+    }
+
+    /// How many submissions the graphics card is behind.
+    pub fn behind(&self) -> u32 {
+        self.device.poll(wgpu::Maintain::Poll);
+        self.busy.load(Ordering::Relaxed)
     }
 
     /// Add instants to the film. Start a new exposure by setting `samples` to 0.
@@ -545,7 +586,12 @@ impl Renderer {
                 }
             }
             let casting: Vec<u32> = (0..MAX_LAMPS as u32).filter(|&l| instant.camera.lamp_info[l as usize][1] > 0.5).collect();
-            if !casting.is_empty() {
+            // While nothing moves, a few instants in a row share their shadows.
+            let group = Some((film.id, (film.samples + i as u32) / SHARE));
+            let still = !draws.iter().any(|d| d.moves);
+            let known = still && self.shadows_of.get() == group && !(film.samples as usize + i).is_multiple_of(SHARE as usize);
+            if !casting.is_empty() && !known {
+                self.shadows_of.set(group);
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("shadows"),
                     color_attachments: &[],
@@ -561,8 +607,7 @@ impl Renderer {
                 for (k, draw) in draws.iter().enumerate() {
                     if let Some(mesh) = &draw.gpu.mesh {
                         pass.set_pipeline(&self.pipes.mesh_shadow);
-                        // Six sides for each lamp.
-                        mesh.draw(&mut pass, object_offset(i, k), casting.iter().map(|&lamp| lamp * 6..lamp * 6 + 6));
+                        mesh.shade(&mut pass, object_offset(i, k), &casting, &instant.camera, &instant.objects[k], draw.rigid);
                     }
                     if let Some(splats) = &draw.gpu.splats {
                         pass.set_pipeline(&self.pipes.shadow);
@@ -597,7 +642,7 @@ impl Renderer {
                 pass.set_pipeline(&self.pipes.mesh);
                 for (k, draw) in draws.iter().enumerate() {
                     if let Some(mesh) = &draw.gpu.mesh {
-                        mesh.draw(&mut pass, object_offset(i, k), std::iter::once(0..1));
+                        mesh.draw(&mut pass, object_offset(i, k));
                     }
                 }
                 pass.set_pipeline(&self.pipes.splat);
@@ -616,6 +661,11 @@ impl Renderer {
             }
         }
         self.queue.submit([encoder.finish()]);
+        self.busy.fetch_add(1, Ordering::Relaxed);
+        let busy = self.busy.clone();
+        self.queue.on_submitted_work_done(move || {
+            busy.fetch_sub(1, Ordering::Relaxed);
+        });
         film.samples += instants.len() as u32;
     }
 
@@ -747,17 +797,114 @@ impl Renderer {
 }
 
 impl GpuMesh {
-    fn draw(&self, pass: &mut wgpu::RenderPass, offset: u32, instances: impl Iterator<Item = std::ops::Range<u32>> + Clone) {
+    fn bind(&self, pass: &mut wgpu::RenderPass, offset: u32) {
         pass.set_bind_group(1, &self.corners.draw_group, &[offset]);
         pass.set_vertex_buffer(0, self.uv.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+    }
+
+    fn draw(&self, pass: &mut wgpu::RenderPass, offset: u32) {
+        self.bind(pass, offset);
         for part in &self.parts {
             pass.set_bind_group(2, &part.pictures, &[]);
-            for instances in instances.clone() {
-                pass.draw_indexed(part.indices.clone(), 0, instances);
+            pass.draw_indexed(part.indices.clone(), 0, 0..1);
+        }
+    }
+
+    /// Draws the mesh as lamps see it. Each lamp has six sides, and clumps are
+    /// drawn only on the sides where they can be seen.
+    fn shade(&self, pass: &mut wgpu::RenderPass, offset: u32, lamps: &[u32], camera: &CameraUniform, object: &ObjectUniform, rigid: bool) {
+        self.bind(pass, offset);
+        let models = [object.model0, object.model1].map(|m| Mat4::from_cols_array_2d(&m));
+        let stretch = models.map(|m| m.x_axis.length().max(m.y_axis.length()).max(m.z_axis.length()));
+        let turn = Quat::from_array(camera.turn);
+        for part in &self.parts {
+            pass.set_bind_group(2, &part.pictures, &[]);
+            for &lamp in lamps {
+                if !rigid {
+                    pass.draw_indexed(part.indices.clone(), 0, lamp * 6..lamp * 6 + 6);
+                    continue;
+                }
+                let at = [camera.lamps0, camera.lamps1].map(|l| Vec4::from_array(l[lamp as usize]).truncate());
+                // Neighbours that are both seen are drawn as one.
+                let mut open: [Option<Range<u32>>; 6] = Default::default();
+                for clump in &part.clumps {
+                    let [a, b] = [0, 1].map(|k| models[k].transform_point3(clump.middle) - at[k]);
+                    let radius = clump.radius * stretch[0].max(stretch[1]) * 1.01 + a.distance(b) * 0.5 + 1e-4;
+                    let seen = sides(turn * ((a + b) * 0.5), radius);
+                    for (side, run) in open.iter_mut().enumerate() {
+                        if seen & 1 << side == 0 {
+                            continue;
+                        }
+                        match run {
+                            Some(r) if r.end == clump.indices.start => r.end = clump.indices.end,
+                            _ => {
+                                if let Some(done) = run.replace(clump.indices.clone()) {
+                                    let which = lamp * 6 + side as u32;
+                                    pass.draw_indexed(done, 0, which..which + 1);
+                                }
+                            }
+                        }
+                    }
+                }
+                for (side, run) in open.into_iter().enumerate() {
+                    if let Some(run) = run {
+                        let which = lamp * 6 + side as u32;
+                        pass.draw_indexed(run, 0, which..which + 1);
+                    }
+                }
             }
         }
     }
+}
+
+/// The sides of a lamp's cube on which a ball may be seen, as bits, in the
+/// order of mesh_shadow.wgsl: +x +y +z -x -y -z.
+fn sides(middle: Vec3, radius: f32) -> u32 {
+    let reach = radius * std::f32::consts::SQRT_2;
+    let mut seen = 0;
+    for side in 0..6 {
+        let axis = side % 3;
+        let ahead = if side < 3 { middle[axis] } else { -middle[axis] };
+        let across = middle[(axis + 1) % 3].abs().max(middle[(axis + 2) % 3].abs());
+        if ahead > -radius && across - ahead < reach {
+            seen |= 1 << side;
+        }
+    }
+    seen
+}
+
+/// Sorts the triangles of a part so that neighbours follow each other, and
+/// cuts them into clumps.
+fn clumps(mesh: &Mesh, range: Range<u32>, order: &mut [u32]) -> Vec<Clump> {
+    let at = |i: u32| mesh.corners.splats[i as usize].position;
+    let mut triangles: Vec<[u32; 3]> = order[range.start as usize..range.end as usize].chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
+    let middle = |t: &[u32; 3]| (at(t[0]) + at(t[1]) + at(t[2])) / 3.0;
+    let (mut lo, mut hi) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+    for t in &triangles {
+        lo = lo.min(middle(t));
+        hi = hi.max(middle(t));
+    }
+    let fine = 1023.0 / (hi - lo).max_element().max(1e-9);
+    triangles.sort_by_cached_key(|t| {
+        let cell = ((middle(t) - lo) * fine).as_uvec3();
+        (0..10).fold(0u32, |key, bit| key | (cell.x >> bit & 1) << (3 * bit) | (cell.y >> bit & 1) << (3 * bit + 1) | (cell.z >> bit & 1) << (3 * bit + 2))
+    });
+    // Not too many, since the processor looks at each of them.
+    let size = (triangles.len() / 400).max(256);
+    let mut out = Vec::new();
+    let mut start = range.start;
+    for some in triangles.chunks(size) {
+        let corners = || some.iter().flatten().map(|&i| at(i));
+        let (lo, hi) = corners().fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(lo, hi), p| (lo.min(p), hi.max(p)));
+        let middle = (lo + hi) * 0.5;
+        let radius = corners().fold(0.0f32, |r, p| r.max(p.distance(middle)));
+        let end = start + some.len() as u32 * 3;
+        order[start as usize..end as usize].copy_from_slice(some.as_flattened());
+        out.push(Clump { indices: start..end, middle, radius });
+        start = end;
+    }
+    out
 }
 
 /// Half the size, each pixel the mean of four.
@@ -773,4 +920,24 @@ fn halved(from: &image::RgbaImage) -> image::RgbaImage {
 
 fn object_offset(instant: usize, object: usize) -> u32 {
     ((instant * MAX_OBJECTS + object) as u64 * OBJECT_SLOT) as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whatever lands on a side of the cube must be drawn there.
+    #[test]
+    fn no_side_of_a_lamp_is_forgotten() {
+        let mut rng = crate::splat::procedural::Rng::new(5);
+        for i in 0..20_000 {
+            let middle = rng.direction() * (0.1 + (i % 50) as f32 * 0.1);
+            let radius = 0.02 + (i % 7) as f32 * 0.1;
+            let p = middle + rng.direction() * radius * 0.999;
+            let a = p.abs();
+            let axis = if a.x >= a.y && a.x >= a.z { 0 } else if a.y >= a.z { 1 } else { 2 };
+            let side = axis + if p[axis] < 0.0 { 3 } else { 0 };
+            assert!(sides(middle, radius) & 1 << side != 0, "{p} from {middle}, {radius}");
+        }
+    }
 }

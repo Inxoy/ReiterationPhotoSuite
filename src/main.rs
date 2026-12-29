@@ -14,6 +14,8 @@ mod optics;
 mod photos;
 mod project;
 mod render;
+#[cfg(test)]
+mod speed;
 mod splat;
 mod ui;
 
