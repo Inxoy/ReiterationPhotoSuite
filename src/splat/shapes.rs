@@ -629,9 +629,15 @@ fn nave(m: &mut Maker, bays: u32, width: f32, height: f32, bay: f32) {
     }
     // Height of the vault above its springing, at x across it.
     let curve = move |x: f32| ((width * width - (x.abs() + width * 0.5).powi(2)).max(0.0)).sqrt() / (width * 0.866) * rise;
+    // Even steps along the arch. It rises steeply from the walls, where even
+    // steps across would leave gaps.
+    let across = move |u: f32| {
+        let a = (1.0 - (2.0 * u - 1.0).abs()) * PI / 3.0;
+        (u - 0.5).signum() * width * (a.cos() - 0.5)
+    };
     // Seen from inside, so it faces down.
     m.fine(24, 8 * bays as usize, &|u, v| {
-        let x = (u - 0.5) * width;
+        let x = across(u);
         Vec3::new(x, wall + curve(x), far + v * long)
     }, &|p, _| Some(masonry(p.z, p.y - p.x.abs()) * 1.1));
     let rib = |m: &mut Maker, path: &dyn Fn(f32) -> Vec3| {
@@ -645,12 +651,12 @@ fn nave(m: &mut Maker, bays: u32, width: f32, height: f32, bay: f32) {
     };
     let over = move |x: f32, z: f32| Vec3::new(x, wall + curve(x) - width * 0.01, z);
     for i in 0..=bays {
-        rib(m, &|u| over((u - 0.5) * width, far + i as f32 * bay));
+        rib(m, &|u| over(across(u), far + i as f32 * bay));
     }
     for i in 0..bays {
         let z = far + (i as f32 + 0.5) * bay;
         for turn in [-1.0f32, 1.0] {
-            rib(m, &|u| over((u - 0.5) * width, z + turn * (u - 0.5) * bay));
+            rib(m, &|u| over(across(u), z + turn * across(u) / width * bay));
         }
     }
     rib(m, &|u| over(0.0, far + u * long));
