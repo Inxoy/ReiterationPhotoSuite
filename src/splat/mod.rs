@@ -3,6 +3,7 @@
 pub mod load;
 pub mod mesh;
 pub mod model;
+pub mod pieces;
 pub mod procedural;
 pub mod props;
 pub mod rig;

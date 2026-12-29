@@ -4,7 +4,10 @@ pub mod body;
 pub mod camera;
 pub mod clip;
 pub mod flow;
+pub mod fluid;
+pub mod obstacles;
 pub mod path;
+pub mod physics;
 pub mod track;
 
 /// Smooth, bounded, repeatable wandering in about -1..1.

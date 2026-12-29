@@ -2,7 +2,7 @@
 
 use crate::{
     film::Develop,
-    motion::{body::BodyMotion, camera::CameraMove, flow::Flow, path::Path, track::{Figure, Follow}},
+    motion::{body::BodyMotion, camera::CameraMove, flow::Flow, fluid::Fluid, path::Path, physics::Physics, track::{Figure, Follow}},
     optics::Camera,
     splat::{props::{Lamp, Prop}, rig, scans, shapes::Shape, Cloud},
 };
@@ -22,6 +22,7 @@ pub enum Source {
     Scan(String),
     Person(String),
     Shape(Shape),
+    Fluid(Fluid),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -37,7 +38,7 @@ impl Source {
     /// Can it be shown as triangles as well as splats?
     pub fn has_both(&self) -> bool {
         match self {
-            Source::File { .. } | Source::Light { .. } => false,
+            Source::File { .. } | Source::Light { .. } | Source::Fluid(_) => false,
             Source::Prop(prop) => prop.has_mesh(),
             Source::Shape(shape) => shape.has_mesh(),
             Source::Mannequin { .. } | Source::Stage | Source::Scan(_) | Source::Person(_) => true,
@@ -91,6 +92,12 @@ pub struct Object {
     pub attach: Option<Attach>,
     pub figure: Option<Figure>,
     pub flows: Vec<Flow>,
+    /// Falls, bounces and breaks. Figures cannot.
+    #[serde(default)]
+    pub physics: Option<Physics>,
+    /// Water, smoke and falling things run into it.
+    #[serde(default = "yes")]
+    pub solid: bool,
     /// Stops above scene white, for the parts that glow.
     pub emission: f32,
     /// Colour of the glow, and of the light it throws.
@@ -123,6 +130,8 @@ impl Object {
             attach: None,
             figure: None,
             flows: Vec::new(),
+            physics: None,
+            solid: true,
             emission: 6.0,
             tint: Vec3::ONE,
             throw: None,
@@ -177,6 +186,32 @@ impl Object {
         o
     }
 
+    pub fn from_fluid(id: u64, name: &str) -> Self {
+        let fluid = Fluid::preset(name);
+        let mut o = Self::new(id, name, Source::Fluid(fluid));
+        (o.placement.position, o.placement.rotation) = Fluid::place(name);
+        if name == "Fire" || name == "Sparks" {
+            o.tint = Vec3::new(1.0, 0.56, 0.22);
+            o.emission = if name == "Fire" { 2.6 } else { 6.0 };
+        }
+        o
+    }
+
+    /// Moves by physics.
+    pub fn falls(&self) -> bool {
+        self.physics.is_some() && self.figure.is_none() && self.is_thing()
+    }
+
+    /// Something to touch, not a fluid or the sky.
+    fn is_thing(&self) -> bool {
+        !matches!(self.source, Source::Fluid(_) | Source::Prop(Prop::Stars))
+    }
+
+    /// Stands in the way of others.
+    pub fn is_solid(&self) -> bool {
+        self.visible && self.solid && self.is_thing() && !self.is_light() && self.opacity > 0.05 && self.source != Source::Prop(Prop::FairyLights)
+    }
+
     pub fn from_shape(id: u64, shape: Shape) -> Self {
         let mut o = Self::new(id, shape.name(), Source::Shape(shape));
         match shape {
@@ -188,6 +223,13 @@ impl Object {
             Shape::Bell { .. } => o.placement.position = Vec3::new(0.9, 1.4, -0.6),
             Shape::NeonRing { .. } => o.placement.position = Vec3::new(0.0, 0.7, -0.8),
             _ => o.set_down(&shape.cloud()),
+        }
+        if shape.pieces().is_some() {
+            o.placement.position = Vec3::new(0.0, 0.0, -1.2);
+            // Dominoes need a push, walls and towers something thrown at them.
+            let (push, spin) = if let Shape::Dominoes { height, .. } = shape { crate::motion::physics::topple(height) } else { (Vec3::ZERO, Vec3::ZERO) };
+            let bounce = if let Shape::Balls { .. } = shape { 0.7 } else { 0.05 };
+            o.physics = Some(Physics { velocity: push, spin, bounce, ..Physics::default() });
         }
         if matches!(shape, Shape::Pipes { .. }) {
             o.emission = 3.5;
@@ -223,6 +265,7 @@ impl Object {
             Source::Prop(prop) => prop.lamps(),
             Source::Scan(key) => scans::scan(key).map_or(vec![], |s| s.lamps()),
             Source::Shape(shape) => shape.lamps(),
+            Source::Fluid(fluid) => fluid.lamps(),
             _ => vec![],
         }
     }
@@ -230,7 +273,8 @@ impl Object {
     pub fn glows(&self) -> bool {
         // Any part of a model from a file may give light.
         let model = matches!(&self.source, Source::File { path, .. } if crate::splat::model::is_model(path));
-        model || matches!(self.source, Source::Prop(Prop::Stars)) || !self.lamps().is_empty()
+        let burns = matches!(&self.source, Source::Fluid(f) if f.look == crate::motion::fluid::Look::Fire);
+        model || burns || matches!(self.source, Source::Prop(Prop::Stars)) || !self.lamps().is_empty()
     }
 
     pub fn is_light(&self) -> bool {
@@ -285,6 +329,24 @@ impl Default for Light {
     }
 }
 
+/// What acts on everything that falls or flows.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct World {
+    /// Metres per second squared. Negative falls upwards.
+    pub gravity: f32,
+    /// Metres per second. Moves water, smoke and snow.
+    pub wind: Vec3,
+    /// Solid ground at height 0, with or without something to see there.
+    pub floor: bool,
+}
+
+impl Default for World {
+    fn default() -> Self {
+        Self { gravity: 9.81, wind: Vec3::ZERO, floor: true }
+    }
+}
+
 /// What the exposure depends on. Changing any of it starts a new one.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Shot {
@@ -294,6 +356,8 @@ pub struct Shot {
     pub light: Light,
     /// Scene time at which the shutter opens: the decisive moment.
     pub moment: f32,
+    #[serde(default)]
+    pub world: World,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -340,7 +404,7 @@ impl Default for Project {
         dancer.figure = Some(body);
         let camera = Camera { shutter: 1.0, f_number: 5.6, focus: 5.0, ..Default::default() };
         Self {
-            shot: Shot { objects: vec![stage, dancer], camera, moves: CameraMove::default(), light: Light::default(), moment: 0.0 },
+            shot: Shot { objects: vec![stage, dancer], camera, moves: CameraMove::default(), light: Light::default(), moment: 0.0, world: World::default() },
             develop: Develop::default(),
             picture_size: 3000,
             picture_samples: 512,
@@ -362,11 +426,14 @@ mod tests {
     fn projects_from_before_lamps_still_open() {
         let mut old = serde_json::to_value(Project::default()).unwrap();
         old["shot"]["light"].as_object_mut().unwrap().remove("room").unwrap();
+        old["shot"].as_object_mut().unwrap().remove("world").unwrap();
         for o in old["shot"]["objects"].as_array_mut().unwrap() {
             o.as_object_mut().unwrap().remove("throw").unwrap();
             o.as_object_mut().unwrap().remove("shadows").unwrap();
             o.as_object_mut().unwrap().remove("mesh").unwrap();
-            o.as_object_mut().unwrap().remove("tint").unwrap();
+            for new in ["tint", "physics", "solid"] {
+                o.as_object_mut().unwrap().remove(new).unwrap();
+            }
         }
         assert_eq!(serde_json::from_value::<Project>(old).unwrap(), Project::default());
     }
@@ -377,6 +444,8 @@ mod tests {
         p.shot.objects.extend(church(10));
         p.shot.objects.push(Object::from_scan(90, &scans::SCANS[0]));
         p.shot.objects.push(Object::from_person(91, &scans::PEOPLE[0]));
+        p.shot.objects.push(Object::from_fluid(92, "River of colours"));
+        p.shot.objects.push(Object::from_shape(93, crate::splat::shapes::LOOSE[0]));
         let text = serde_json::to_string(&p).unwrap();
         assert_eq!(serde_json::from_str::<Project>(&text).unwrap(), p);
         let mut ids: Vec<_> = p.shot.objects.iter().map(|o| o.id).collect();

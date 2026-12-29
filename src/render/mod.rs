@@ -155,6 +155,8 @@ struct GpuMesh {
 pub struct GpuModel {
     splats: Option<GpuObject>,
     mesh: Option<GpuMesh>,
+    /// Particles that `fluid.wgsl` puts in place.
+    flows: bool,
 }
 
 impl GpuModel {
@@ -292,7 +294,7 @@ impl Renderer {
             None => None,
         };
         ensure!(splats.is_some() || mesh.is_some(), "nothing to upload");
-        Ok(GpuModel { splats, mesh })
+        Ok(GpuModel { splats, mesh, flows: false })
     }
 
     fn upload_mesh(&self, mesh: &Mesh, corners: GpuObject) -> Result<GpuMesh> {
@@ -399,6 +401,19 @@ impl Renderer {
         let track = self.storage("bone track", bytemuck::cast_slice(matrices));
         for object in model.splats.iter_mut().chain(model.mesh.as_mut().map(|m| &mut m.corners)) {
             object.pose_group = self.pose_group(&object.base, &object.posed, &track);
+        }
+    }
+
+    /// Where the opening of a fluid is over time, and how far the nearest
+    /// surface is around it.
+    pub fn set_fluid(&self, model: &mut GpuModel, opening: &[BoneMatrix], distance: &[f32]) {
+        model.flows = true;
+        let mut table: Vec<u8> = bytemuck::cast_slice(opening).to_vec();
+        table.extend_from_slice(bytemuck::cast_slice(distance));
+        table.resize(table.len().next_multiple_of(16), 0);
+        let table = self.storage("fluid", &table);
+        if let Some(object) = &mut model.splats {
+            object.pose_group = self.pose_group(&object.base, &object.posed, &table);
         }
     }
 
@@ -519,9 +534,9 @@ impl Renderer {
             let first = film.samples as usize + i == 0;
             {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("pose"), timestamp_writes: None });
-                pass.set_pipeline(&self.pipes.pose);
                 for (k, draw) in draws.iter().enumerate() {
                     if draw.moves || first {
+                        pass.set_pipeline(if draw.gpu.flows { &self.pipes.fluid } else { &self.pipes.pose });
                         for object in draw.gpu.posable() {
                             pass.set_bind_group(0, &object.pose_group, &[object_offset(i, k)]);
                             pass.dispatch_workgroups(object.count.div_ceil(WORKGROUP), 1, 1);

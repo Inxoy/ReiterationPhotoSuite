@@ -2,10 +2,11 @@
 
 use crate::{
     motion::{clip::Clip, flow::{Flow, MAX_FLOWS}, track::{BoneTrack, Figure}},
+    nature::{self, base_matrix, FluidState, Nature},
     optics::{self, sample_pupil, OVERSCAN},
     project::{turn_quat, Object, Shot, Source},
     render::*,
-    splat::{load, mesh::Model, model, procedural, rig, scans, solid, Cloud},
+    splat::{load, mesh::Model, model, pieces::{self, Piece}, procedural, rig, scans, solid, Cloud, Skin},
 };
 use glam::{Mat4, Quat, Vec2, Vec3};
 use std::{
@@ -17,15 +18,22 @@ use std::{
 type Loaded = (u64, Source, Result<Model, String>);
 
 /// A model with everything derived from it.
-struct Loadout {
+pub(crate) struct Loadout {
     source: Source,
     mesh: bool,
-    model: Option<Model>,
-    gpu: Option<GpuModel>,
+    pub(crate) model: Option<Model>,
+    pub(crate) gpu: Option<GpuModel>,
     bound_to: Option<rig::Rest>,
     /// The figure, moment and window the track was baked for.
-    baked_for: Option<(Figure, f32, f32)>,
+    baked_for: Option<(Figure, f32, f32, f32)>,
     track: Option<BoneTrack>,
+    /// How many pieces it was asked to break into.
+    cuts: u32,
+    pub(crate) pieces: Option<Vec<Piece>>,
+    /// The simulation and the times its pieces were looked up for, and the
+    /// start, rate and length of the table.
+    fall: Option<([f32; 3], [f32; 3])>,
+    pub(crate) fluid: Option<FluidState>,
 }
 
 /// Which slice of the exposure to look at.
@@ -38,7 +46,12 @@ pub enum View {
 
 pub struct Engine {
     pub renderer: Renderer,
-    loadouts: HashMap<u64, Loadout>,
+    pub(crate) loadouts: HashMap<u64, Loadout>,
+    pub(crate) nature: Option<Nature>,
+    pub(crate) shapes: HashMap<u64, nature::Shape>,
+    pub(crate) simulations: u64,
+    /// Models that have finished loading.
+    pub(crate) arrivals: u32,
     clips: HashMap<PathBuf, Option<Arc<Clip>>>,
     sender: mpsc::Sender<Loaded>,
     receiver: mpsc::Receiver<Loaded>,
@@ -58,7 +71,7 @@ fn on_shelf(model: Option<Model>, key: &str, messages: &mut Vec<String>) -> Opti
 impl Engine {
     pub fn new(renderer: Renderer) -> Self {
         let (sender, receiver) = mpsc::channel();
-        Self { renderer, loadouts: HashMap::new(), clips: HashMap::new(), sender, receiver, loading: 0, rest_pose_of: None, messages: vec![] }
+        Self { renderer, loadouts: HashMap::new(), nature: None, shapes: HashMap::new(), simulations: 0, arrivals: 0, clips: HashMap::new(), sender, receiver, loading: 0, rest_pose_of: None, messages: vec![] }
     }
 
     /// The splats of an object, or the corners of its mesh.
@@ -88,7 +101,10 @@ impl Engine {
             self.loading = self.loading.saturating_sub(1);
             let Some(loadout) = self.loadouts.get_mut(&id).filter(|l| l.source == source) else { continue };
             match result {
-                Ok(model) => loadout.model = Some(model),
+                Ok(model) => {
+                    loadout.model = Some(model);
+                    self.arrivals += 1;
+                }
                 Err(e) => self.messages.push(e),
             }
         }
@@ -96,13 +112,15 @@ impl Engine {
 
         let window = shot.camera.window();
         for object in &shot.objects {
-            if self.loadouts.get(&object.id).is_none_or(|l| l.source != object.source || l.mesh != object.mesh) {
+            let cuts = nature::cuts(object);
+            if self.loadouts.get(&object.id).is_none_or(|l| l.source != object.source || l.mesh != object.mesh || l.cuts != cuts) {
                 let solid = object.mesh;
                 let model = match &object.source {
                     Source::Mannequin { dress } => Some(if solid { solid::mannequin(*dress).into() } else { procedural::mannequin(*dress).into() }),
                     Source::Stage => Some(if solid { solid::stage().into() } else { procedural::stage().into() }),
                     Source::Light { radius } => Some(procedural::orb(*radius).into()),
                     Source::Prop(prop) => Some(if solid { prop.model() } else { prop.cloud().into() }),
+                    Source::Fluid(fluid) => Some(fluid.cloud().into()),
                     Source::Shape(shape) => Some(if solid { shape.model() } else { shape.cloud().into() }),
                     Source::Scan(key) => on_shelf(scans::scan(key).map(|s| if solid { s.model() } else { s.cloud().into() }), key, &mut self.messages),
                     Source::Person(key) => on_shelf(scans::person(key).map(|p| if solid { p.model() } else { p.cloud().into() }), key, &mut self.messages),
@@ -111,21 +129,39 @@ impl Engine {
                         None
                     }
                 };
-                let loadout = Loadout { source: object.source.clone(), mesh: solid, model, gpu: None, bound_to: None, baked_for: None, track: None };
+                let loadout = Loadout { source: object.source.clone(), mesh: solid, model, gpu: None, bound_to: None, baked_for: None, track: None, cuts, pieces: None, fall: None, fluid: None };
                 self.loadouts.insert(object.id, loadout);
                 changed = true;
             }
 
+            // Smoke from a hand was let go before the shutter opened.
+            let trailing = shot.objects.iter().filter(|o| o.visible && o.attach.is_some_and(|a| a.object == object.id));
+            let before = trailing.filter_map(|o| if let Source::Fluid(f) = &o.source { Some(f.longest() + 0.1) } else { None }).fold(0.0, f32::max);
             let clip = object.figure.as_ref().and_then(|f| f.clip.as_ref()).map(|c| c.file.clone()).and_then(|f| self.clip(&f));
             let loadout = self.loadouts.get_mut(&object.id).unwrap();
-            let Some(model) = &loadout.model else { continue };
+            let Some(model) = &mut loadout.model else { continue };
+            if loadout.pieces.is_none() {
+                loadout.pieces = match &object.source {
+                    _ if cuts > 1 => Some(pieces::break_up(model, cuts as usize)),
+                    Source::Shape(shape) => shape.pieces(),
+                    _ => None,
+                };
+                if let (1, Some(pieces)) = (cuts, &loadout.pieces) {
+                    pieces::assign(model, pieces);
+                }
+            }
+            let in_pieces = loadout.pieces.is_some();
 
             let rest = object.figure.as_ref().map(|f| f.rest);
             if loadout.gpu.is_none() || loadout.bound_to != rest {
                 loadout.bound_to = rest;
                 loadout.baked_for = None;
                 changed = true;
-                match self.renderer.upload(model, |cloud| rest.map(|r| rig::bind(cloud, &r))) {
+                match self.renderer.upload(model, |cloud| match rest {
+                    Some(r) => Some(rig::bind(cloud, &r)),
+                    None if in_pieces => Some(cloud.splats.iter().map(|s| Skin { bones: [s.bone, 0, 0, 0], weights: [255, 0, 0, 0], loose: s.loose.max(0.0) }).collect()),
+                    None => None,
+                }) {
                     Ok(gpu) => loadout.gpu = Some(gpu),
                     Err(e) => {
                         self.messages.push(format!("{}: {e:#}", object.name));
@@ -139,9 +175,9 @@ impl Engine {
 
             match &object.figure {
                 Some(figure) => {
-                    let wanted = Some((figure.clone(), shot.moment, window));
+                    let wanted = Some((figure.clone(), shot.moment, window, before));
                     if loadout.baked_for != wanted {
-                        let track = BoneTrack::bake(figure, clip.as_deref(), shot.moment, window);
+                        let track = BoneTrack::bake(figure, clip.as_deref(), shot.moment, window, before);
                         self.renderer.set_track(loadout.gpu.as_mut().unwrap(), &track.matrices);
                         loadout.track = Some(track);
                         loadout.baked_for = wanted;
@@ -153,6 +189,41 @@ impl Engine {
                     loadout.baked_for = None;
                 }
             }
+        }
+        self.simulate(shot);
+        changed |= self.look_up_pieces(shot, window);
+        changed | self.flow(shot)
+    }
+
+    /// Hands the simulated course of every piece to the graphics card.
+    fn look_up_pieces(&mut self, shot: &Shot, window: f32) -> bool {
+        const MOST_MATRICES: usize = 300_000;
+        let mut changed = false;
+        let version = self.nature.as_ref().map_or(0, |n| n.version) as f32;
+        for o in shot.objects.iter().filter(|o| o.visible) {
+            let Some(loadout) = self.loadouts.get(&o.id).filter(|l| l.gpu.is_some()) else { continue };
+            let count = loadout.pieces.as_ref().map_or(0, |p| p.len());
+            if count < 2 || !o.falls() {
+                if loadout.fall.is_some() {
+                    self.loadouts.get_mut(&o.id).unwrap().fall = None;
+                    changed = true;
+                }
+                continue;
+            }
+            let wanted = [version, shot.moment, window];
+            if loadout.fall.is_some_and(|(have, _)| have == wanted) {
+                continue;
+            }
+            let keys = ((window * 60.0).ceil() as usize + 1).clamp(2, (MOST_MATRICES / count).max(2));
+            let step = window / (keys - 1) as f32;
+            let track = self.piece_track(o.id, shot.moment, step, keys);
+            if track.is_empty() {
+                continue;
+            }
+            let loadout = self.loadouts.get_mut(&o.id).unwrap();
+            self.renderer.set_track(loadout.gpu.as_mut().unwrap(), &track);
+            loadout.fall = Some((wanted, [0.0, 1.0 / step, keys as f32]));
+            changed = true;
         }
         changed
     }
@@ -167,7 +238,7 @@ impl Engine {
         });
     }
 
-    fn track(&self, id: u64) -> Option<&BoneTrack> {
+    pub(crate) fn track(&self, id: u64) -> Option<&BoneTrack> {
         if self.rest_pose_of == Some(id) {
             return None;
         }
@@ -176,23 +247,12 @@ impl Engine {
 
     /// Object to world, `t` seconds after the shutter opened.
     pub fn model(&self, shot: &Shot, object: &Object, t: f32) -> Mat4 {
-        self.model_inner(shot, object, t, true)
-    }
-
-    fn model_inner(&self, shot: &Shot, object: &Object, t: f32, follow: bool) -> Mat4 {
-        let own = object.path.at(shot.moment + t) * object.placement.turn();
-        let offset = Mat4::from_translation(object.placement.position);
-        if let Some(attach) = object.attach.filter(|_| follow) {
-            if let Some(host) = shot.objects.iter().find(|o| o.id == attach.object && o.id != object.id) {
-                if let Some(figure) = &host.figure {
-                    let joint = attach.joint.min(rig::JOINTS - 1);
-                    let p = self.track(host.id).map_or(figure.rest[joint], |k| k.joint(joint, t));
-                    let world = self.model_inner(shot, host, t, false).transform_point3(p);
-                    return Mat4::from_translation(world) * offset * own;
-                }
-            }
-        }
-        offset * own
+        self.fallen(object, shot.moment + t).unwrap_or_else(|| {
+            base_matrix(shot, object, shot.moment + t, &|host, joint, time| {
+                let figure = host.figure.as_ref()?;
+                Some(self.track(host.id).map_or(figure.rest[joint], |k| k.joint(joint, time - shot.moment)))
+            })
+        })
     }
 
     fn drawn<'a>(&'a self, shot: &'a Shot) -> impl Iterator<Item = (&'a Object, &'a GpuModel)> + 'a {
@@ -210,7 +270,7 @@ impl Engine {
             .drawn(shot)
             .map(|(o, gpu)| DrawObject {
                 gpu,
-                moves: o.figure.is_some() || !o.flows.is_empty() || o.attach.is_some() || o.path.kind != crate::motion::path::PathKind::Still,
+                moves: o.figure.is_some() || !o.flows.is_empty() || o.attach.is_some() || o.path.kind != crate::motion::path::PathKind::Still || o.falls() || matches!(o.source, Source::Fluid(_)),
             })
             .collect();
         while left > 0 {
@@ -351,12 +411,22 @@ impl Engine {
         for (slot, flow) in flows.iter_mut().zip(active) {
             *slot = flow.uniform();
         }
+        let loadout = self.loadouts.get(&o.id);
+        let mut bones = track.map_or([0.0; 4], |k| [k.start, 1.0 / k.step, k.keys as f32, rig::BONES as f32]);
+        if let Some(((_, [start, rate, keys]), pieces)) = loadout.and_then(|l| Some((l.fall?, l.pieces.as_ref()?))) {
+            bones = [start, rate, keys, pieces.len() as f32];
+        }
+        if let Some(state) = loadout.and_then(|l| l.fluid.as_ref()) {
+            flows = state.uniform;
+            let [start, rate, keys] = state.keys;
+            bones = [start, rate, keys, 1.0];
+        }
         let follow = o.figure.as_ref().map(|f| f.follow).unwrap_or_default();
         ObjectUniform {
             model0: self.model(shot, o, t0).to_cols_array_2d(),
             model1: self.model(shot, o, t1).to_cols_array_2d(),
             time: [t0, t1, window, shot.moment],
-            bones: track.map_or([0.0; 4], |k| [k.start, 1.0 / k.step, k.keys as f32, rig::BONES as f32]),
+            bones,
             fx: [follow.drag, if resting { 0.0 } else { follow.wind }, follow.gusts, o.splat_scale],
             wind: follow.wind_direction.normalize_or_zero().extend(0.0).to_array(),
             look: [o.gain.exp2(), o.opacity, o.highlights, o.emission.exp2()],
@@ -648,6 +718,183 @@ pub mod tests {
     #[ignore = "makes pictures to look at"]
     fn compare_3() {
         compare(3);
+    }
+
+    #[test]
+    fn things_fall_and_break_in_the_picture() {
+        use crate::{motion::physics::Physics, project::Project, splat::props::Prop};
+        let Some(mut engine) = engine() else { return };
+        for mesh in [false, true] {
+            let mut p = Project::default();
+            p.shot.objects.truncate(1);
+            let mut bust = Object::from_shelf(7, Prop::Bust);
+            bust.mesh = mesh;
+            let (physics, lift) = Physics::preset("Drop and break", 1.6);
+            bust.physics = Some(physics);
+            bust.placement.position.y = lift;
+            p.shot.objects.push(bust);
+            engine.sync(&p.shot);
+            assert!(!engine.sync(&p.shot), "nothing changes by itself");
+            let loadout = &engine.loadouts[&7];
+            assert!(loadout.pieces.as_ref().unwrap().len() > 30 && loadout.fall.is_some());
+            let before = engine.model(&p.shot, &p.shot.objects[1], 0.0);
+            assert!((before.w_axis.y - lift).abs() < 0.02);
+            // In pieces on the ground, not in one place.
+            let ends: Vec<Vec3> = {
+                p.shot.moment = 4.0;
+                engine.sync(&p.shot);
+                let n = engine.nature.as_ref().unwrap();
+                let count = n.simulation.pieces(7);
+                (0..count).map(|i| n.simulation.moved(7, i, 4.0).unwrap().0.w_axis.truncate()).collect()
+            };
+            assert!(ends.iter().any(|e| e.distance(ends[0]) > 0.3));
+        }
+        engine.sync(&Project::default().shot);
+        assert!(engine.nature.is_none());
+    }
+
+    #[test]
+    fn dominoes_all_fall() {
+        use crate::{project::Project, splat::shapes::LOOSE};
+        let Some(mut engine) = engine() else { return };
+        let mut p = Project::default();
+        p.shot.objects = vec![Object::from_shape(7, LOOSE[0])];
+        p.shot.moment = 6.0;
+        engine.sync(&p.shot);
+        let n = engine.nature.as_ref().unwrap();
+        for i in 0..n.simulation.pieces(7) {
+            let up = n.simulation.moved(7, i, 6.0).unwrap().0.transform_vector3(Vec3::Y);
+            assert!(up.y < 0.7, "number {i} still stands");
+        }
+    }
+
+    #[test]
+    fn water_flows_and_goes_around_things() {
+        use crate::{motion::{fluid, path::PathKind}, project::Project};
+        let Some(mut engine) = engine() else { return };
+        for name in fluid::PRESETS.iter().flat_map(|p| p.1) {
+            let mut p = Project::default();
+            p.shot.objects = vec![Object::from_fluid(7, name)];
+            p.shot.light.background = 0.0;
+            p.shot.moment = 10.0;
+            let (_, _, there) = picture(&mut engine, &p, 160, 16);
+            p.shot.objects[0].visible = false;
+            let (_, _, gone) = picture(&mut engine, &p, 160, 16);
+            assert!(there.iter().zip(&gone).any(|(a, b)| (0..3).any(|i| (a[i] - b[i]).abs() > 0.05)), "{name} is not seen");
+        }
+        let mut p = Project::default();
+        p.shot.objects.push(Object::from_fluid(7, "Fountain"));
+        assert!(engine.sync(&p.shot));
+        assert!(!engine.sync(&p.shot), "nothing changes by itself");
+        p.shot.objects.last_mut().unwrap().path.kind = PathKind::Lissajous;
+        assert!(engine.sync(&p.shot));
+        assert!(engine.loadouts[&7].fluid.as_ref().unwrap().keys[2] > 2.0, "it remembers where the opening was");
+    }
+
+    /// Everything that flows and falls, in target/previews/nature.
+    fn natural(share: usize) {
+        use crate::{motion::{fluid, physics::{self, Physics}}, optics::Pose, project::Project, splat::{props::Prop, shapes}};
+        let mut engine = engine().expect("a graphics card");
+        let folder = std::path::Path::new("target/previews/nature");
+        std::fs::create_dir_all(folder).unwrap();
+        let empty = |seconds: f32| {
+            let mut p = Project::default();
+            p.shot.objects.truncate(1);
+            p.shot.objects[0].mesh = true;
+            p.shot.camera.shutter = seconds;
+            p.shot.camera.pose = Pose::look_at(Vec3::new(0.3, 1.5, 5.0), Vec3::new(0.3, 0.9, 0.0));
+            p.shot.light.scene_ev = 3.3 - seconds.log2();
+            p.develop.film = 10;
+            p
+        };
+        let mut all: Vec<(String, Project)> = Vec::new();
+        for name in fluid::PRESETS.iter().flat_map(|p| p.1) {
+            for seconds in [0.02, 1.0] {
+                let mut p = empty(seconds);
+                p.shot.objects.push(Object::from_fluid(9, name));
+                p.shot.moment = 10.0;
+                if ["Fire", "Sparks"].contains(name) {
+                    p.shot.light.room = -4.0;
+                }
+                if ["Fountain", "River of colours", "Smoke", "Rain", "Pouring paint"].contains(name) {
+                    let mut ball = Object::from_shelf(8, Prop::Bust);
+                    ball.mesh = true;
+                    ball.placement.position = match *name {
+                        "River of colours" => Vec3::new(0.2, -0.4, -0.5),
+                        "Smoke" => Vec3::new(1.0, 0.4, -0.2),
+                        "Pouring paint" => Vec3::new(1.0, -0.6, 0.0),
+                        _ => Vec3::new(1.35, 0.0, -0.2),
+                    };
+                    p.shot.objects.push(ball);
+                }
+                all.push((format!("{name} {seconds}"), p));
+            }
+        }
+        for name in physics::PRESETS {
+            for (seconds, moment) in [(0.01, 0.45), (0.01, 0.9), (1.5, 0.0)] {
+                let mut p = empty(seconds);
+                let mut o = Object::from_shelf(9, Prop::Bust);
+                o.mesh = true;
+                o.placement.position = Vec3::new(0.2, 0.0, 0.0);
+                let (physics, lift) = Physics::preset(name, 1.6);
+                o.physics = Some(physics);
+                o.placement.position.y += lift;
+                p.shot.objects.push(o);
+                p.shot.moment = moment;
+                all.push((format!("{name} {seconds} at {moment}"), p));
+            }
+        }
+        for &shape in shapes::LOOSE {
+            for (seconds, moment) in [(0.01, 0.0), (0.01, 0.9), (0.01, 5.0), (3.0, 0.0)] {
+                let mut p = empty(seconds);
+                let mut o = Object::from_shape(9, shape);
+                o.mesh = seconds < 1.0;
+                p.shot.objects.push(o);
+                if matches!(shape, shapes::Shape::Bricks { .. } | shapes::Shape::Tower { .. }) {
+                    let mut ball = Object::from_shelf(10, Prop::Ball);
+                    ball.placement.position = Vec3::new(-0.3, 0.9, 2.2);
+                    ball.physics = Some(Physics { velocity: Vec3::new(0.6, 2.0, -7.0), density: 3000.0, ..Default::default() });
+                    p.shot.objects.push(ball);
+                }
+                p.shot.moment = moment;
+                all.push((format!("{} {seconds} at {moment}", shape.name()), p));
+            }
+        }
+        let only = std::env::var("ONLY").unwrap_or_default();
+        all.retain(|(name, _)| only.is_empty() || only.split(',').any(|o| name.starts_with(o)));
+        for (name, p) in all.into_iter().skip(share).step_by(4) {
+            let start = std::time::Instant::now();
+            engine.sync(&p.shot);
+            let ready = start.elapsed();
+            let (w, h, pixels) = picture(&mut engine, &p, 600, 128);
+            println!("{name}: {:.0} ms to prepare, {:.2} ms per instant", ready.as_secs_f32() * 1e3, (start.elapsed() - ready).as_secs_f32() * 1e3 / 128.0);
+            let bytes = pixels.iter().flatten().map(|v| (v.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8).collect();
+            image::RgbImage::from_raw(w, h, bytes).unwrap().save(folder.join(format!("{}.png", name.replace(' ', "_")))).unwrap();
+        }
+    }
+
+    #[test]
+    #[ignore = "makes pictures to look at"]
+    fn natural_0() {
+        natural(0);
+    }
+
+    #[test]
+    #[ignore = "makes pictures to look at"]
+    fn natural_1() {
+        natural(1);
+    }
+
+    #[test]
+    #[ignore = "makes pictures to look at"]
+    fn natural_2() {
+        natural(2);
+    }
+
+    #[test]
+    #[ignore = "makes pictures to look at"]
+    fn natural_3() {
+        natural(3);
     }
 
     /// `cargo test previews -- --ignored` puts pictures in target/previews.

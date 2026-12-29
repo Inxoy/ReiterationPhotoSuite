@@ -11,6 +11,7 @@ pub struct Pipelines {
     pub scatter_layout: wgpu::BindGroupLayout,
     pub develop_layout: wgpu::BindGroupLayout,
     pub pose: wgpu::ComputePipeline,
+    pub fluid: wgpu::ComputePipeline,
     pub splat: wgpu::RenderPipeline,
     pub shadow: wgpu::RenderPipeline,
     pub mesh: wgpu::RenderPipeline,
@@ -85,6 +86,7 @@ impl Pipelines {
         const CAMERA: &str = include_str!("../shaders/camera.wgsl");
         const LIGHT: &str = include_str!("../shaders/light.wgsl");
         let deform = shader("deform", format!("{COMMON}{}", include_str!("../shaders/deform.wgsl")));
+        let fluid = shader("fluid", format!("{COMMON}{}", include_str!("../shaders/fluid.wgsl")));
         let splat_shader = shader("splat", format!("{COMMON}{CAMERA}{LIGHT}{}", include_str!("../shaders/splat.wgsl")));
         let mesh_shader = shader("mesh", format!("{COMMON}{CAMERA}{LIGHT}{}", include_str!("../shaders/mesh.wgsl")));
         let shadow_shader = shader("shadow", format!("{COMMON}{CAMERA}{}", include_str!("../shaders/shadow.wgsl")));
@@ -135,6 +137,7 @@ impl Pipelines {
         let corners = [wgpu::VertexBufferLayout { array_stride: 8, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x2] }];
         Self {
             pose: compute(&[&pose_layout], &deform, "main"),
+            fluid: compute(&[&pose_layout], &fluid, "main"),
             splat: draw(&[&camera_layout, &draw_layout], &splat_shader, Some(INSTANT_FORMAT), strip, true, &[]),
             shadow: draw(&[&shadow_layout, &draw_layout], &shadow_shader, None, strip, true, &[]),
             mesh: draw(&[&camera_layout, &draw_layout, &picture_layout], &mesh_shader, Some(INSTANT_FORMAT), list, true, &corners),

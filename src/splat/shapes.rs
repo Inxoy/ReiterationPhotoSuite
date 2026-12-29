@@ -6,12 +6,13 @@
 
 use super::{
     mesh::{Mesh, Model},
+    pieces::{Form, Piece},
     procedural::{disc, glow, studio_light, Rng},
     props::{few, Lamp},
     sheets::{At, Baker, Cover},
     Cloud, Splat, GLOWS,
 };
-use glam::{Vec2, Vec3};
+use glam::{Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use std::{
     f32::consts::{PI, TAU},
@@ -50,6 +51,11 @@ pub enum Shape {
     Curtain { width: f32, height: f32, folds: u32 },
     Ring { radius: f32, thickness: f32 },
     NeonRing { radius: f32, thickness: f32 },
+    /// In a curve that turns by this many degrees.
+    Dominoes { count: u32, height: f32, gap: f32, turn: f32 },
+    Bricks { across: u32, rows: u32, size: f32 },
+    Balls { count: u32, radius: f32, height: f32 },
+    Tower { floors: u32, size: f32 },
 }
 
 pub const CHURCH: &[Shape] = &[
@@ -76,6 +82,14 @@ pub const SHAPES: &[Shape] = &[
     Shape::Curtain { width: 2.4, height: 2.4, folds: 12 },
     Shape::Ring { radius: 0.5, thickness: 0.04 },
     Shape::NeonRing { radius: 0.6, thickness: 0.012 },
+];
+
+/// Made of loose parts, for physics.
+pub const LOOSE: &[Shape] = &[
+    Shape::Dominoes { count: 28, height: 0.3, gap: 0.13, turn: 150.0 },
+    Shape::Bricks { across: 7, rows: 9, size: 0.24 },
+    Shape::Balls { count: 60, radius: 0.07, height: 1.6 },
+    Shape::Tower { floors: 14, size: 0.36 },
 ];
 
 pub enum Dial<'a> {
@@ -113,6 +127,10 @@ impl Shape {
             Shape::Curtain { .. } => "Curtain",
             Shape::Ring { .. } => "Ring",
             Shape::NeonRing { .. } => "Neon ring",
+            Shape::Dominoes { .. } => "Dominoes",
+            Shape::Bricks { .. } => "Loose brick wall",
+            Shape::Balls { .. } => "Coloured balls",
+            Shape::Tower { .. } => "Wooden tower",
         }
     }
 
@@ -186,6 +204,15 @@ impl Shape {
             Shape::Ring { radius, thickness } | Shape::NeonRing { radius, thickness } => {
                 vec![("radius", Length(radius, 0.05..=6.0)), ("thickness", Length(thickness, 0.004..=0.5))]
             }
+            Shape::Dominoes { count, height, gap, turn } => vec![
+                ("dominoes", Count(count, 2..=200)),
+                ("height", Length(height, 0.03..=3.0)),
+                ("gap", Length(gap, 0.01..=2.0)),
+                ("curve", Length(turn, -330.0..=330.0)),
+            ],
+            Shape::Bricks { across, rows, size } => vec![("across", Count(across, 1..=20)), ("rows", Count(rows, 1..=24)), ("brick", Length(size, 0.05..=1.0))],
+            Shape::Balls { count, radius, height } => vec![("balls", Count(count, 1..=200)), ("radius", Length(radius, 0.01..=0.6)), ("lowest", Length(height, 0.0..=10.0))],
+            Shape::Tower { floors, size } => vec![("floors", Count(floors, 1..=60)), ("width", Length(size, 0.05..=3.0))],
         }
     }
 
@@ -216,6 +243,73 @@ impl Shape {
             }
             _ => vec![],
         }
+    }
+
+    /// Parts that move on their own.
+    pub fn pieces(&self) -> Option<Vec<Piece>> {
+        const LEAST: f32 = 0.0004;
+        let block = |centre: Vec3, half: Vec3, turn: f32| Piece { centre, turn: Quat::from_rotation_y(turn), form: Form::Block(half) };
+        Some(match self.sound() {
+            Shape::Dominoes { count, height, gap, turn } => {
+                let half = Vec3::new(height * 0.08, height * 0.5, height * 0.25);
+                let step = gap + half.x * 2.0;
+                let mut places = Vec::new();
+                let (mut at, mut way) = (Vec3::Y * half.y, -turn.to_radians() * 0.5);
+                for _ in 0..count {
+                    places.push((at, way));
+                    way += turn.to_radians() / count as f32;
+                    at += Quat::from_rotation_y(way) * Vec3::X * step;
+                }
+                // Around the middle of its bounds.
+                let (lo, hi) = places.iter().fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(lo, hi), (p, _)| (lo.min(*p), hi.max(*p)));
+                let middle = ((lo + hi) * 0.5).with_y(0.0);
+                places.into_iter().map(|(p, way)| block(p - middle, half, way)).collect()
+            }
+            Shape::Bricks { across, rows, size } => {
+                let half = Vec3::new(size, size * 0.36, size * 0.48) * 0.5;
+                let mut out = Vec::new();
+                for row in 0..rows {
+                    // Every other row has a half brick at each end.
+                    let y = (2.0 * half.y + LEAST) * (row as f32 + 0.5);
+                    let left = across as f32 * -0.5;
+                    let ends: Vec<(f32, f32)> = if row % 2 == 0 || across == 1 {
+                        (0..across).map(|i| (left + i as f32, 1.0)).collect()
+                    } else {
+                        let inner = (0..across - 1).map(|i| (left + 0.5 + i as f32, 1.0));
+                        std::iter::once((left, 0.5)).chain(inner).chain(std::iter::once((-left - 0.5, 0.5))).collect()
+                    };
+                    for (from, long) in ends {
+                        out.push(block(Vec3::new((from + long * 0.5) * size, y, 0.0), half * Vec3::new(long * 0.99, 1.0, 1.0), 0.0));
+                    }
+                }
+                out.truncate(super::pieces::MOST);
+                out
+            }
+            Shape::Balls { count, radius, height } => {
+                let mut rng = Rng::new(61);
+                let per_layer = 9;
+                (0..count)
+                    .map(|i| {
+                        let (layer, k) = (i / per_layer, i % per_layer);
+                        let jitter = Vec3::new(rng.range(-1.0, 1.0), rng.range(-0.3, 0.3), rng.range(-1.0, 1.0)) * radius * 0.35;
+                        let centre = Vec3::new((k % 3) as f32 - 1.0, layer as f32, (k / 3) as f32 - 1.0) * radius * 2.9 + Vec3::Y * (height + radius * 1.4);
+                        Piece { centre: centre + jitter, turn: Quat::IDENTITY, form: Form::Ball(radius) }
+                    })
+                    .collect()
+            }
+            Shape::Tower { floors, size } => {
+                let half = Vec3::new(size, size * 0.2, size * 0.32) * 0.5;
+                (0..floors)
+                    .flat_map(|floor| (0..3).map(move |i| (floor, i)))
+                    .map(|(floor, i)| {
+                        let turn = Quat::from_rotation_y(if floor % 2 == 0 { 0.0 } else { std::f32::consts::FRAC_PI_2 });
+                        let at = turn * Vec3::Z * (i as f32 - 1.0) * size / 3.0 + Vec3::Y * (2.0 * half.y + LEAST) * (floor as f32 + 0.5);
+                        Piece { centre: at, turn, form: Form::Block(half) }
+                    })
+                    .collect()
+            }
+            _ => return None,
+        })
     }
 
     pub fn has_mesh(&self) -> bool {
@@ -284,6 +378,11 @@ impl Shape {
                     Vec3::new((u - 0.5) * width, v * height, a.sin() * deep * loose)
                 }, &|_, _| Some(Vec3::new(0.45, 0.06, 0.06)));
                 m.tube(Vec3::new(-width * 0.52, height, 0.0), Vec3::new(width * 0.52, height, 0.0), 0.014, BRASS);
+            }
+            Shape::Dominoes { .. } | Shape::Bricks { .. } | Shape::Balls { .. } | Shape::Tower { .. } => {
+                for (i, piece) in self.pieces().unwrap_or_default().iter().enumerate() {
+                    loose_part(m, i, piece, matches!(self, Shape::Bricks { .. }), matches!(self, Shape::Tower { .. }));
+                }
             }
             Shape::Ring { radius, thickness } => m.fine(48, 12, &|u, v| torus(radius, thickness, u, v), &|_, _| Some(BRASS)),
             Shape::NeonRing { radius, thickness } => {
@@ -424,6 +523,44 @@ impl Maker {
         if self.step > 0.0 {
             glow(&mut self.out, &mut self.rng, at, Vec3::new(0.006, 0.017, 0.006), 120);
         }
+    }
+}
+
+const PAINTS: [Vec3; 6] = [
+    Vec3::new(0.72, 0.05, 0.05),
+    Vec3::new(0.85, 0.50, 0.04),
+    Vec3::new(0.04, 0.35, 0.42),
+    Vec3::new(0.75, 0.72, 0.66),
+    Vec3::new(0.05, 0.10, 0.50),
+    Vec3::new(0.62, 0.10, 0.34),
+];
+
+fn loose_part(m: &mut Maker, i: usize, piece: &Piece, brick: bool, wood: bool) {
+    let mut rng = Rng::new(3000 + i as u64);
+    let shade = rng.range(0.75, 1.15);
+    let (at, turn) = (piece.centre, piece.turn);
+    match piece.form {
+        Form::Ball(r) => {
+            // Half of each ball white, so that its turning shows.
+            let (color, way) = (PAINTS[i % PAINTS.len()], rng.direction());
+            m.fine(24, 14, &|u, v| {
+                let (a, b) = (u * TAU, (v - 0.5) * PI);
+                at + Vec3::new(a.sin() * b.cos(), b.sin(), a.cos() * b.cos()) * r
+            }, &|p, _| Some(if (p - at).dot(way).abs() < r * 0.22 { Vec3::splat(0.8) } else { color }));
+        }
+        Form::Block(half) => {
+            let color = if brick { Vec3::new(0.42, 0.13, 0.08) * shade } else { PAINTS[i % PAINTS.len()] };
+            let paint = move |p: Vec3| {
+                let q = turn.inverse() * (p - at);
+                if wood { WOOD.lerp(Vec3::new(0.5, 0.33, 0.18), 0.7) * shade * (0.85 + 0.15 * (q.y * 260.0 + (q.x * 9.0).sin() * 2.0 + q.z * 90.0).sin()) } else { color }
+            };
+            let (x, y, z) = (turn * Vec3::X * half.x * 2.0, turn * Vec3::Y * half.y * 2.0, turn * Vec3::Z * half.z * 2.0);
+            let (lo, hi) = (at - (x + y + z) * 0.5, at + (x + y + z) * 0.5);
+            for (corner, a, b) in [(lo + z, x, y), (hi - y, -z, y), (hi - y - z, -x, y), (lo, z, y), (lo + y + z, x, -z), (lo, x, z)] {
+                m.flat(corner, a, b, &|p| Some(paint(p)));
+            }
+        }
+        Form::Hull(_) => {}
     }
 }
 

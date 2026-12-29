@@ -2,7 +2,7 @@
 name = "reiteration"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.82"
+rust-version = "1.86"
 description = "A photographic long-exposure suite for gaussian splats"
 
 [dependencies]
@@ -21,6 +21,7 @@ log = "0.4"
 rfd = "0.15"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+rapier3d = "0.36"
 
 [dev-dependencies]
 pollster = "0.4"

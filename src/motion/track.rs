@@ -74,10 +74,11 @@ pub struct BoneTrack {
 }
 
 impl BoneTrack {
-    /// `begin` is where scene time stands when the shutter opens.
-    pub fn bake(figure: &Figure, clip: Option<&Clip>, begin: f32, window: f32) -> Self {
+    /// `begin` is where scene time stands when the shutter opens. The track
+    /// covers at least `before` seconds ahead of that.
+    pub fn bake(figure: &Figure, clip: Option<&Clip>, begin: f32, window: f32, before: f32) -> Self {
         let rest = &figure.rest;
-        let start = -(figure.follow.drag.max(0.0) + 0.02);
+        let start = -(figure.follow.drag.max(0.0) + 0.02).max(before);
         let span = window - start;
         let keys = ((span * RATE).ceil() as usize + 1).clamp(2, MAX_KEYS);
         let step = span / (keys - 1) as f32;
@@ -199,7 +200,7 @@ mod tests {
             clip: None,
             follow: Follow { springs: true, ..Default::default() },
         };
-        let track = BoneTrack::bake(&figure, None, 0.0, 1.0);
+        let track = BoneTrack::bake(&figure, None, 0.0, 1.0, 0.0);
         assert!(track.joint(18, 1.0).distance(figure.rest[18]) < 0.02);
         assert_eq!(track.matrices.len(), track.keys * BONES);
     }

@@ -4,6 +4,7 @@ mod app;
 mod engine;
 mod film;
 mod motion;
+mod nature;
 mod optics;
 #[cfg(test)]
 mod photos;
