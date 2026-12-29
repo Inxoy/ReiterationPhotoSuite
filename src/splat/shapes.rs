@@ -16,12 +16,25 @@ use std::{
     ops::RangeInclusive,
 };
 
+/// The kinds of pipe that Rysum shows.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Pipe {
+    Metal,
+    Wood,
+    Reed,
+    /// Glass, with a glowing collar for each harmonic.
+    Voice,
+}
+
 /// Lengths in metres, angles in degrees.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Shape {
     Stairs { steps: u32, width: f32, rise: f32, run: f32 },
     SpiralStairs { steps: u32, radius: f32, rise: f32, turn: f32 },
     Organ { pipes: u32, towers: u32, width: f32, height: f32 },
+    /// A row of pipes, each a semitone above the one before. The gap is
+    /// counted in pipe widths.
+    Pipes { kind: Pipe, count: u32, height: f32, gap: f32 },
     Pews { rows: u32, length: f32, spacing: f32 },
     Arcade { arches: u32, width: f32, height: f32, thickness: f32 },
     Nave { bays: u32, width: f32, height: f32, bay: f32 },
@@ -39,6 +52,10 @@ pub enum Shape {
 
 pub const CHURCH: &[Shape] = &[
     Shape::Organ { pipes: 37, towers: 3, width: 3.6, height: 4.2 },
+    Shape::Pipes { kind: Pipe::Metal, count: 13, height: 2.4, gap: 0.3 },
+    Shape::Pipes { kind: Pipe::Wood, count: 13, height: 1.8, gap: 0.3 },
+    Shape::Pipes { kind: Pipe::Reed, count: 13, height: 2.4, gap: 0.3 },
+    Shape::Pipes { kind: Pipe::Voice, count: 8, height: 1.8, gap: 3.0 },
     Shape::Pews { rows: 4, length: 2.4, spacing: 0.95 },
     Shape::Altar { width: 1.8, candles: 4 },
     Shape::Window { width: 1.1, height: 2.8, panes: 7 },
@@ -77,6 +94,10 @@ impl Shape {
             Shape::Stairs { .. } => "Stairs",
             Shape::SpiralStairs { .. } => "Spiral stairs",
             Shape::Organ { .. } => "Pipe organ",
+            Shape::Pipes { kind: Pipe::Metal, .. } => "Metal pipes",
+            Shape::Pipes { kind: Pipe::Wood, .. } => "Wooden pipes",
+            Shape::Pipes { kind: Pipe::Reed, .. } => "Reed pipes",
+            Shape::Pipes { kind: Pipe::Voice, .. } => "Vox humana",
             Shape::Pews { .. } => "Pews",
             Shape::Arcade { .. } => "Pointed arches",
             Shape::Nave { .. } => "Church nave",
@@ -114,6 +135,11 @@ impl Shape {
                 ("towers", Count(towers, 1..=9)),
                 ("width", Length(width, 1.0..=16.0)),
                 ("height", Length(height, 1.8..=16.0)),
+            ],
+            Shape::Pipes { count, height, gap, .. } => vec![
+                ("pipes", Count(count, 1..=61)),
+                ("longest pipe", Length(height, 0.2..=10.0)),
+                ("gap", Length(gap, 0.05..=8.0)),
             ],
             Shape::Pews { rows, length, spacing } => vec![
                 ("rows", Count(rows, 1..=40)),
@@ -180,6 +206,9 @@ impl Shape {
                 [0.2, 0.4, 0.6, 0.8].map(|v| (Vec3::new(0.0, height * v, 0.12), r)).to_vec()
             }
             Shape::Altar { width, candles } => few(&flames(width, candles).map(|p| (p, 0.012)).collect::<Vec<_>>()),
+            Shape::Pipes { kind: Pipe::Voice, count, height, gap } => {
+                few(&rank(count, height, gap).into_iter().map(|(x, long, r)| (Vec3::new(x, long * 0.35, 0.0), r * 0.35)).collect::<Vec<_>>())
+            }
             Shape::NeonRing { radius, thickness } => {
                 (0..4).map(|i| (on_ring(radius, (i as f32 + 0.5) * TAU / 4.0), (thickness * radius).sqrt() * 0.4)).collect()
             }
@@ -204,6 +233,17 @@ impl Shape {
             Shape::Stairs { steps, width, rise, run } => stairs(m, steps, width, rise, run),
             Shape::SpiralStairs { steps, radius, rise, turn } => spiral(m, steps, radius, rise, turn.to_radians()),
             Shape::Organ { pipes, towers, width, height } => organ(m, pipes, towers, width, height),
+            Shape::Pipes { kind, count, height, gap } => {
+                for (x, long, r) in rank(count, height, gap) {
+                    let foot = Vec3::X * x;
+                    match kind {
+                        Pipe::Metal => metal_pipe(m, foot, long, r, long * 0.16),
+                        Pipe::Wood => wood_pipe(m, foot, long, r),
+                        Pipe::Reed => reed_pipe(m, foot, long, r),
+                        Pipe::Voice => voice_pipe(m, foot, long, r),
+                    }
+                }
+            }
             Shape::Pews { rows, length, spacing } => pews(m, rows, length, spacing),
             Shape::Arcade { arches, width, height, thickness } => {
                 let foot = Vec3::X * arches as f32 * width * -0.5;
@@ -405,6 +445,100 @@ fn spiral(m: &mut Maker, steps: u32, radius: f32, rise: f32, turn: f32) {
     }, &|p, _| Some(grain(p) * 1.3));
 }
 
+/// Where each pipe of a row stands, how long it is and its radius.
+fn rank(count: u32, height: f32, gap: f32) -> Vec<(f32, f32, f32)> {
+    let mut out = Vec::new();
+    let mut x = 0.0;
+    for i in 0..count {
+        let long = height * 2f32.powf(-(i as f32) / 12.0);
+        // Short pipes are wider for their length, as organ builders make them.
+        let r = height * 0.035 * (long / height).powf(0.75);
+        x += r * (1.0 + gap);
+        out.push((x, long, r));
+        x += r * (1.0 + gap);
+    }
+    out.iter_mut().for_each(|p| p.0 -= x * 0.5);
+    out
+}
+
+fn metal_pipe(m: &mut Maker, at: Vec3, tall: f32, r: f32, foot: f32) {
+    m.lathe(at, &|v| (v * foot, r * (0.22 + 0.78 * v)), 5, &|_| TIN * 0.95);
+    m.lathe(at + Vec3::Y * foot, &|v| (v * (tall - foot), r), 12, &|p| {
+        let (dx, dy) = ((p.x - at.x) / r, p.y - at.y - foot);
+        let faces = p.z > at.z;
+        if faces && dx.abs() < 0.62 && dy < r * 0.45 {
+            Vec3::splat(0.015)
+        } else if faces && dx.abs() < 0.7 && dy < r * (0.45 + 2.0 * (1.0 - (dx / 0.7).powi(2)).max(0.0).sqrt()) {
+            TIN * 1.15
+        } else {
+            TIN
+        }
+    });
+    hollow(m, at + Vec3::Y * (tall - r * 0.4), r);
+}
+
+/// The dark inside of a pipe, seen over the rim.
+fn hollow(m: &mut Maker, at: Vec3, r: f32) {
+    m.fine(8, 3, &|u, v| at + Vec3::new((u * TAU).sin() * r * v, 0.0, (u * TAU).cos() * r * v), &|_, _| Some(Vec3::splat(0.03)));
+}
+
+/// Square and stopped: a foot, a body of boards, and a stopper with a handle.
+fn wood_pipe(m: &mut Maker, at: Vec3, tall: f32, r: f32) {
+    let (w, d) = (r * 0.85, r * 1.1);
+    let (foot, cap) = (tall * 0.12, r * 0.45);
+    let top = tall - cap * 2.3;
+    let mut part = |from: f32, to: f32, w: f32, d: f32, paint: Paint| m.block(at + Vec3::Y * (from + to) * 0.5, Vec3::new(w, (to - from) * 0.5, d), paint);
+    let board = |p: Vec3| grain(p) * 2.0;
+    part(0.0, foot, w * 0.5, d * 0.5, &|p| grain(p) * 1.4);
+    part(foot, top, w, d, &|p| {
+        let y = p.y - at.y - foot;
+        let mouth = p.z > at.z + d * 0.99 && (p.x - at.x).abs() < w * 0.75;
+        if mouth && (w * 0.25..w * 0.8).contains(&y) {
+            Vec3::splat(0.015)
+        } else if mouth && (w * 0.8..w * 1.7).contains(&y) {
+            // The lip is cut at a slant.
+            board(p) * 1.35
+        } else {
+            board(p)
+        }
+    });
+    part(top, top + cap, w * 1.12, d * 1.12, &|p| grain(p) * 1.4);
+    part(top + cap, tall, w * 0.3, d * 0.2, &|p| grain(p) * 1.4);
+}
+
+/// A boot that holds the reed, and a funnel that widens to the top.
+fn reed_pipe(m: &mut Maker, at: Vec3, tall: f32, r: f32) {
+    let (tip, boot) = (tall * 0.04, tall * 0.2);
+    m.lathe(at, &|v| (v * tip, r * (0.2 + 0.55 * v)), 3, &|_| TIN * 0.9);
+    m.lathe(at + Vec3::Y * tip, &|v| (v * (boot - tip), r * 0.75), 6, &|_| TIN * 0.9);
+    m.lathe(at + Vec3::Y * boot, &|v| (0.0, r * (0.75 - 0.59 * v)), 3, &|_| TIN * 0.9);
+    m.lathe(at + Vec3::Y * boot, &|v| (v * (tall - boot), r * (0.16 + 0.99 * v)), 14, &|_| TIN);
+    hollow(m, at + Vec3::Y * (tall - r * 0.6), r * 1.08);
+}
+
+/// Glass, closed at the top, with eight collars that glow: the wider, the
+/// stronger that harmonic.
+fn voice_pipe(m: &mut Maker, at: Vec3, tall: f32, r: f32) {
+    let first = m.out.len();
+    m.lathe(at, &|v| (v * tall, r), 10, &|_| Vec3::splat(0.85));
+    m.lathe(at + Vec3::Y * tall, &|v| (r * 0.5 * (v * PI * 0.5).sin(), r * (v * PI * 0.5).cos()), 4, &|_| Vec3::splat(0.85));
+    m.out[first..].iter_mut().for_each(|s| s.alpha = 0.16);
+    for j in 0..8 {
+        let first = m.out.len();
+        let own = ((at.x * 37.0 + j as f32 * 2.4).sin() * 0.5 + 0.5) * 0.5 + 0.5;
+        let strong = own / (1.0 + 0.4 * j as f32);
+        let foot = at + Vec3::Y * tall * (0.1 + 0.105 * j as f32);
+        let (high, wide) = (tall * 0.04, r * (1.15 + 1.2 * strong));
+        m.lathe(foot, &|v| (v * high, wide), 2, &|_| Vec3::ONE);
+        m.lathe(foot + Vec3::Y * high, &|v| (0.0, wide + (r - wide) * v), 2, &|_| Vec3::ONE);
+        m.lathe(foot, &|v| (0.0, r + (wide - r) * v), 2, &|_| Vec3::ONE);
+        for s in &mut m.out[first..] {
+            s.shade = GLOWS;
+            s.color = Vec3::splat(0.15 + 0.85 * strong);
+        }
+    }
+}
+
 /// Front pipes with feet and mouths, set in a wooden case with towers, and a
 /// console with two manuals.
 fn organ(m: &mut Maker, pipes: u32, towers: u32, width: f32, height: f32) {
@@ -451,20 +585,7 @@ fn organ(m: &mut Maker, pipes: u32, towers: u32, width: f32, height: f32) {
         // Pipes stand proud of the case in the middle of a tower.
         let t = ((x / width + 0.5) * towers as f32).fract();
         let at = Vec3::new(x, base + 0.09, front - 0.04 + 0.5 * r + (0.12 * width / towers as f32).min(0.3) * (t * PI).sin());
-        m.lathe(at, &|v| (v * foot, r * (0.22 + 0.78 * v)), 5, &|_| TIN * 0.95);
-        m.lathe(at + Vec3::Y * foot, &|v| (v * (tall - foot), r), 12, &|p| {
-            let (dx, dy) = ((p.x - at.x) / r, p.y - at.y - foot);
-            let faces = p.z > at.z;
-            if faces && dx.abs() < 0.62 && dy < r * 0.45 {
-                Vec3::splat(0.015)
-            } else if faces && dx.abs() < 0.7 && dy < r * (0.45 + 2.0 * (1.0 - (dx / 0.7).powi(2)).max(0.0).sqrt()) {
-                TIN * 1.15
-            } else {
-                TIN
-            }
-        });
-        // The dark inside, seen over the rim.
-        m.fine(8, 3, &|u, v| at + Vec3::new((u * TAU).sin() * r * v, tall - r * 0.4, (u * TAU).cos() * r * v), &|_, _| Some(Vec3::splat(0.03)));
+        metal_pipe(m, at, tall, r, foot);
         if i % 2 == 0 {
             // A second rank behind, wooden and shorter.
             let h = tall * 0.8;

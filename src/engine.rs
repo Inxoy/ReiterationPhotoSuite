@@ -526,10 +526,16 @@ mod tests {
         for scan in scans::SCANS {
             let mut p = Project::default();
             p.shot.objects.push(Object::from_scan(9, scan));
+            if scan.is_room() {
+                p.shot.objects[0].visible = false;
+                p.shot.camera.focal = 28.0;
+                p.shot.camera.pose = Pose::look_at(Vec3::new(0.0, 1.6, 4.8), Vec3::new(0.0, 2.6, -5.0));
+                save(&format!("{}_bright.png", scan.key.replace('/', "_")), &p);
+            }
             if !scan.lamps().is_empty() {
                 p.shot.light.room = -5.0;
             }
-            save(&format!("scan_{}.png", scan.key), &p);
+            save(&format!("scan_{}.png", scan.key.replace('/', "_")), &p);
         }
         for person in scans::PEOPLE {
             let mut p = empty();

@@ -95,6 +95,15 @@ pub const SCANS: &[Scan] = &[
     scan!("Lamps", "diya", "Hanging oil light", 1.0, 1.4, [[0.001, 0.07, 0.002, 0.012]]),
     scan!("Lamps", "desk_lamp", "Desk lamp", 1.0, 0.0, [[0.013, 0.784, -0.187, 0.03]]),
     scan!("Lamps", "park_lamp", "Park lamp", 1.3, 0.0, [[0.0, 1.069, 0.21, 0.035]]),
+    scan!("Rooms", "rooms/chapel", "Chapel", 1.0),
+    scan!("Rooms", "rooms/hall_church", "Hall church", 1.0),
+    scan!("Rooms", "rooms/cathedral", "Cathedral", 1.0, 0.0, [[-17.8, 20.0, -20.0, 0.6], [17.8, 20.0, -20.0, 0.6], [-12.3, 6.2, -4.4, 0.3], [12.3, 6.2, -4.4, 0.3]]),
+    scan!("Rooms", "rooms/crypt", "Crypt", 1.0),
+    scan!("Rooms", "rooms/cloister", "Cloister", 1.0),
+    scan!("Rooms", "rooms/rotunda", "Rotunda", 1.0),
+    scan!("Rooms", "rooms/stair_tower", "Stair tower", 1.0),
+    scan!("Rooms", "rooms/philips_pavilion", "Philips Pavilion", 1.0),
+    scan!("Rooms", "rooms/red_room", "Red room", 1.0, 0.0, [[-4.55, 1.85, 4.2, 0.045], [4.55, 1.85, 4.2, 0.045], [-4.55, 1.85, -5.1, 0.045], [4.55, 1.85, -5.1, 0.045], [0.85, 1.85, -9.0, 0.045]]),
 ];
 
 pub struct Person {
@@ -141,8 +150,23 @@ pub fn person(key: &str) -> Option<&'static Person> {
 }
 
 impl Scan {
+    /// Stands around the camera, in place of the stage.
+    pub fn is_room(&self) -> bool {
+        self.group == "Rooms"
+    }
+
     pub fn cloud(&self) -> Cloud {
         let mut splats = load::built_in(self.bytes);
+        if self.is_room() {
+            // Its windows and lampshades glow by themselves.
+            for s in splats.iter_mut().filter(|s| s.shade > 0.0) {
+                // Light reaches ceilings too in a closed room.
+                let soft = 0.5 + 0.5 * s.shade;
+                s.color *= soft / s.shade;
+                s.shade = soft;
+            }
+            return Cloud { splats };
+        }
         let mut rng = Rng::new(900);
         for &[x, y, z, r] in self.flames {
             // Small ones are flames, larger ones bulbs.
@@ -153,7 +177,8 @@ impl Scan {
     }
 
     pub fn lamps(&self) -> Vec<Lamp> {
-        few(&self.flames.iter().map(|&[x, y, z, r]| (Vec3::new(x, y, z), r)).collect::<Vec<_>>())
+        let all: Vec<_> = self.flames.iter().map(|&[x, y, z, r]| (Vec3::new(x, y, z), r)).collect();
+        if self.is_room() { all } else { few(&all) }
     }
 }
 
@@ -189,7 +214,8 @@ mod tests {
             for &[x, y, z, _] in s.flames {
                 assert!(Vec3::new(x, y, z).cmpge(lo - 0.1).all() && Vec3::new(x, y, z).cmple(hi + 0.1).all(), "{}", s.key);
             }
-            assert_eq!(s.group == "Lamps", !s.lamps().is_empty(), "{}", s.key);
+            assert_eq!(s.lamps().is_empty(), !cloud.splats.iter().any(|s| s.shade < 0.0), "{}", s.key);
+            assert!(s.group != "Lamps" || !s.lamps().is_empty(), "{}", s.key);
         }
     }
 

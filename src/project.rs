@@ -129,6 +129,18 @@ impl Object {
 
     pub fn from_scan(id: u64, scan: &scans::Scan) -> Self {
         let mut o = Self::new(id, scan.name, Source::Scan(scan.key.into()));
+        if scan.is_room() {
+            if scan.key == "rooms/philips_pavilion" {
+                // Seen from outside, where its shape shows.
+                o.placement.position = Vec3::new(1.3, 0.0, -48.0);
+                o.placement.rotation.y = -64.0;
+            }
+            if scan.key == "rooms/stair_tower" {
+                // From corner to corner there is room for the camera.
+                o.placement.rotation.y = -45.0;
+            }
+            return o;
+        }
         o.placement.scale = scan.scale;
         o.set_down(&scan.cloud());
         o.placement.position.y = scan.lift;
@@ -148,9 +160,13 @@ impl Object {
             Shape::Nave { .. } => o.placement.position.z = -3.5,
             Shape::Floor { .. } => {}
             Shape::Wall { .. } | Shape::Curtain { .. } | Shape::Organ { .. } | Shape::Arcade { .. } | Shape::Columns { .. } => o.placement.position.z = -2.0,
+            Shape::Pipes { .. } => o.placement.position.z = -1.0,
             Shape::Bell { .. } => o.placement.position = Vec3::new(0.9, 1.4, -0.6),
             Shape::NeonRing { .. } => o.placement.position = Vec3::new(0.0, 0.7, -0.8),
             _ => o.set_down(&shape.cloud()),
+        }
+        if matches!(shape, Shape::Pipes { .. }) {
+            o.emission = 3.5;
         }
         if matches!(shape, Shape::Window { .. }) {
             // Bright enough to glow, not so bright that the picture in it burns out.

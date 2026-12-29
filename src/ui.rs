@@ -223,7 +223,7 @@ impl App {
                     }
                 });
             }
-            for title in ["Sculptures", "Furniture", "Objects", "Nature"] {
+            for title in ["Rooms", "Sculptures", "Furniture", "Objects", "Nature"] {
                 ui.menu_button(title, |ui| scan_buttons(ui, title, id, &mut added));
             }
             for (title, shelf) in [("Plain things", props::THINGS), ("Lamps", props::LAMPS), ("Sets and sky", props::SETS)] {
@@ -244,12 +244,16 @@ impl App {
                 ui.close_menu();
             }
         });
-        if church {
+        let room = matches!(&added, Some(Object { source: Source::Scan(key), .. }) if scans::scan(key).is_some_and(|s| s.is_room()));
+        if church || room {
+            // They bring their own floor.
             for o in &mut self.project.shot.objects {
                 if o.source == Source::Stage {
                     o.visible = false;
                 }
             }
+        }
+        if church {
             self.project.shot.objects.extend(crate::project::church(id));
         }
         if let Some(o) = added {

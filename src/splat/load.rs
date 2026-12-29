@@ -30,11 +30,16 @@ pub fn load(path: &Path, turn: Quat) -> Result<Cloud> {
 }
 
 /// A .spz from assets/: bare surface colour, with local Z pointing outwards.
+/// What is fully opaque there gives light itself; everything else is a little less.
 pub fn built_in(bytes: &[u8]) -> Vec<Splat> {
     let mut splats = spz(bytes).expect("built-in splats are sound");
     for s in &mut splats {
-        s.shade = super::procedural::studio_light(s.rotation * Vec3::Z);
-        s.color *= s.shade;
+        if s.alpha >= 1.0 {
+            s.shade = super::GLOWS;
+        } else {
+            s.shade = super::procedural::studio_light(s.rotation * Vec3::Z);
+            s.color *= s.shade;
+        }
     }
     splats
 }
