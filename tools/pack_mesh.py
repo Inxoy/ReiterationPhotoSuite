@@ -61,11 +61,16 @@ def thin(index, pos, target, parent):
     leaves, of = np.unique(parent[t[:, 0]], return_inverse=True)
     share = target / len(t)
     rng = np.random.default_rng(1)
-    keep = rng.random(len(leaves)) < share
     _, leaf = np.unique(parent, return_inverse=True)
     n = np.bincount(leaf)
     middle = np.stack([np.bincount(leaf, pos[:, k]) / n for k in range(3)], 1)[leaf]
-    grow = min(share ** -0.5, 4)
+    # Branches stay as they are.
+    reach = np.sqrt(np.maximum.reduceat(((pos - middle) ** 2).sum(1)[np.argsort(leaf, kind="stable")], np.r_[0, np.cumsum(n)[:-1]]))
+    usual = np.median(reach[np.unique(leaf[t[:, 0]])])
+    large = (reach > 3 * usual)
+    used = np.unique(leaf[t[:, 0]])
+    keep = (rng.random(len(leaves)) < share) | large[used]
+    grow = np.where(large, 1, np.minimum(min(share ** -0.5, 4), np.maximum(3 * usual / np.maximum(reach, 1e-9), 1)))[leaf][:, None]
     return t[keep[of]].ravel().astype(np.uint32), (middle + (pos - middle) * grow).astype(np.float32)
 
 

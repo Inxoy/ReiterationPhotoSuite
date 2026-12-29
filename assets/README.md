@@ -5,6 +5,9 @@ Made from models by [Poly Haven](https://polyhaven.com), released under
 `tools/mesh_to_splat.py` from the 1k glTF downloads. Options that were used
 stand behind the model.
 
+Each `.spz` file has a `.mesh` file beside it with the same model as triangles,
+made by the same script with the same options and `.mesh` as the output.
+
 | File | Model | Splats | Author |
 | --- | --- | --- | --- |
 | `bust.spz` | [marble_bust_01](https://polyhaven.com/a/marble_bust_01) | 45000 | Rico Cilliers |
