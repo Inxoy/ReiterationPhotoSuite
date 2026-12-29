@@ -597,7 +597,15 @@ mod tests {
                 for o in &mut p.shot.objects {
                     o.mesh = mesh && o.source.has_both();
                 }
-                picture(&mut engine, &p, 480, 96)
+                let picture = picture(&mut engine, &p, 480, 96);
+                let mut film = engine.renderer.film(1100, 733).unwrap();
+                engine.expose(&mut film, &p.shot, View::Exposure, 32, 32);
+                engine.renderer.distance_at(&film, 0.5, 0.5);
+                let start = std::time::Instant::now();
+                engine.expose(&mut film, &p.shot, View::Exposure, 256, 288);
+                engine.renderer.distance_at(&film, 0.5, 0.5);
+                println!("{name}, {}: {:.2} ms per instant", if mesh { "mesh" } else { "splats" }, start.elapsed().as_secs_f32() * 1000.0 / 256.0);
+                picture
             });
             let (w, h, _) = sides[0];
             let mut out = image::RgbImage::new(w * 2, h);
