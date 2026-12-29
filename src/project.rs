@@ -87,6 +87,9 @@ pub struct Object {
     /// Shown as a mesh of triangles instead of splats, where there are both.
     #[serde(default)]
     pub mesh: bool,
+    /// Cannot be dragged.
+    #[serde(default)]
+    pub locked: bool,
     pub placement: Placement,
     pub path: Path,
     pub attach: Option<Attach>,
@@ -125,6 +128,7 @@ impl Object {
             visible: true,
             source,
             mesh: false,
+            locked: false,
             placement: Placement::default(),
             path: Path::default(),
             attach: None,
@@ -195,6 +199,15 @@ impl Object {
             o.emission = if name == "Fire" { 2.6 } else { 6.0 };
         }
         o
+    }
+
+    /// Something to stand in or on. Clicks and drags go through it.
+    pub fn is_scenery(&self) -> bool {
+        match &self.source {
+            Source::Stage | Source::Prop(Prop::Backdrop | Prop::Stars) | Source::Shape(Shape::Nave { .. } | Shape::Floor { .. }) => true,
+            Source::Scan(key) => scans::scan(key).is_some_and(|s| s.is_room()),
+            _ => false,
+        }
     }
 
     /// Moves by physics.
@@ -431,7 +444,7 @@ mod tests {
             o.as_object_mut().unwrap().remove("throw").unwrap();
             o.as_object_mut().unwrap().remove("shadows").unwrap();
             o.as_object_mut().unwrap().remove("mesh").unwrap();
-            for new in ["tint", "physics", "solid"] {
+            for new in ["tint", "physics", "solid", "locked"] {
                 o.as_object_mut().unwrap().remove(new).unwrap();
             }
         }

@@ -19,7 +19,7 @@ use std::{
 
 /// Most instants handed to the GPU in one submission.
 pub const MAX_BATCH: usize = 32;
-pub const MAX_OBJECTS: usize = 24;
+pub const MAX_OBJECTS: usize = 64;
 /// Most lamps that can light a scene.
 pub const MAX_LAMPS: usize = 16;
 const SLOT: u64 = 256;
@@ -744,7 +744,15 @@ impl Renderer {
     }
 
     /// Distance to whatever is at a point of the picture (0..1 from top left).
+    #[cfg(test)]
     pub fn distance_at(&self, film: &Film, u: f32, v: f32) -> Option<f32> {
+        let distances = self.distances_at(film, u, v);
+        (distances.len() >= 8).then(|| distances[distances.len() / 2])
+    }
+
+    /// Distances of the last instant in a small square, nearest first. Pixels
+    /// that show nothing are left out.
+    pub fn distances_at(&self, film: &Film, u: f32, v: f32) -> Vec<f32> {
         const PATCH: u32 = 16;
         let inside = |x: f32| (x - 0.5) / crate::optics::OVERSCAN + 0.5;
         let corner = |x: f32, size: u32| ((inside(x).clamp(0.0, 1.0) * size as f32) as u32).saturating_sub(PATCH / 2).min(size - PATCH);
@@ -752,17 +760,14 @@ impl Renderer {
         let size = wgpu::Extent3d { width: PATCH, height: PATCH, depth_or_array_layers: 1 };
         let encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("focus") });
         let row = PATCH as usize * 8;
-        let (bytes, stride) = self.read(encoder, &film.instant, origin, size, row).ok()?;
+        let Ok((bytes, stride)) = self.read(encoder, &film.instant, origin, size, row) else { return vec![] };
         let mut distances: Vec<f32> = bytes
             .chunks(stride)
             .flat_map(|line| line[..row].chunks_exact(8).map(|p| f16::from_le_bytes([p[6], p[7]]).to_f32()).collect::<Vec<_>>())
             .filter(|&d| d > 0.0)
             .collect();
-        if distances.len() < 8 {
-            return None;
-        }
         distances.sort_unstable_by(f32::total_cmp);
-        Some(distances[distances.len() / 2])
+        distances
     }
 
     fn read(&self, mut encoder: wgpu::CommandEncoder, texture: &wgpu::Texture, origin: wgpu::Origin3d, size: wgpu::Extent3d, row: usize) -> Result<(Vec<u8>, usize)> {

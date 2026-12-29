@@ -34,6 +34,7 @@ pub(crate) struct Loadout {
     /// start, rate and length of the table.
     fall: Option<([f32; 3], [f32; 3])>,
     pub(crate) fluid: Option<FluidState>,
+    bounds: std::cell::OnceCell<(Vec3, Vec3)>,
 }
 
 /// Which slice of the exposure to look at.
@@ -56,6 +57,8 @@ pub struct Engine {
     /// Models that have finished loading.
     pub(crate) arrivals: u32,
     clips: HashMap<PathBuf, Option<Arc<Clip>>>,
+    /// A small sheet of film to find out what is under the pointer.
+    glass: Option<Film>,
     sender: mpsc::Sender<Loaded>,
     receiver: mpsc::Receiver<Loaded>,
     pub loading: usize,
@@ -79,12 +82,19 @@ fn moves(o: &Object) -> bool {
 impl Engine {
     pub fn new(renderer: Renderer) -> Self {
         let (sender, receiver) = mpsc::channel();
-        Self { renderer, loadouts: HashMap::new(), nature: None, shapes: HashMap::new(), simulations: 0, arrivals: 0, clips: HashMap::new(), sender, receiver, loading: 0, rest_pose_of: None, messages: vec![] }
+        Self { renderer, loadouts: HashMap::new(), nature: None, shapes: HashMap::new(), simulations: 0, arrivals: 0, clips: HashMap::new(), glass: None, sender, receiver, loading: 0, rest_pose_of: None, messages: vec![] }
     }
 
     /// The splats of an object, or the corners of its mesh.
     pub fn cloud(&self, id: u64) -> Option<&Cloud> {
         self.loadouts.get(&id)?.model.as_ref().map(|m| m.body())
+    }
+
+    /// Of the model as it was made or loaded.
+    pub fn bounds(&self, id: u64) -> Option<(Vec3, Vec3)> {
+        let loadout = self.loadouts.get(&id)?;
+        let model = loadout.model.as_ref()?;
+        Some(*loadout.bounds.get_or_init(|| model.body().bounds()))
     }
 
     pub fn clip(&mut self, file: &PathBuf) -> Option<Arc<Clip>> {
@@ -137,7 +147,7 @@ impl Engine {
                         None
                     }
                 };
-                let loadout = Loadout { source: object.source.clone(), mesh: solid, model, gpu: None, bound_to: None, baked_for: None, track: None, cuts, pieces: None, fall: None, fluid: None };
+                let loadout = Loadout { source: object.source.clone(), mesh: solid, model, gpu: None, bound_to: None, baked_for: None, track: None, cuts, pieces: None, fall: None, fluid: None, bounds: Default::default() };
                 self.loadouts.insert(object.id, loadout);
                 changed = true;
             }
@@ -288,6 +298,58 @@ impl Engine {
             self.renderer.expose(film, &draws, &instants);
             left -= batch;
         }
+    }
+
+    /// The object at a place in the picture (0..1) and its distance. No object
+    /// means scenery. Draws every object by itself, so nothing is guessed.
+    pub fn pick(&mut self, shot: &Shot, view: View, u: f32, v: f32) -> Option<(Option<u64>, f32)> {
+        let (w, h) = picture_size(&shot.camera, 900);
+        let mut film = match self.glass.take().filter(|f| (f.width, f.height) == (w.max(16), h.max(16))) {
+            Some(film) => film,
+            None => self.renderer.film(w, h).ok()?,
+        };
+        let window = shot.camera.window();
+        // Things that move are looked for all along their way.
+        let times: &[f32] = if let View::Moment(k) = view { &[k] } else { &[0.0, 0.5, 0.25, 0.75, 1.0] };
+        // Fully seen, or thin: a wire, or smoke.
+        let (mut full, mut thin): (Option<(&Object, f32)>, Option<(&Object, f32)>) = (None, None);
+        for (n, &k) in times.iter().enumerate() {
+            let mut instant = self.instant(&film, shot, View::Moment(k), 0, 4);
+            let state = shot.moves.at(&shot.camera, k * window, window);
+            // Through the middle of the lens, where everything is sharp.
+            let matrix = shot.camera.view_projection(&state.pose, state.focal, state.focus, Vec2::ZERO, Vec2::ZERO, OVERSCAN).to_cols_array_2d();
+            (instant.camera.m0, instant.camera.m1) = (matrix, matrix);
+            instant.camera.lamp_info = [[0.0; 4]; MAX_LAMPS];
+            let camera_moves = shot.moves != Default::default();
+            for (o, uniform) in self.drawn(shot).map(|(o, _)| o).zip(std::mem::take(&mut instant.objects)) {
+                if n > 0 && !camera_moves && !moves(o) {
+                    continue;
+                }
+                let Some(gpu) = self.loadouts.get(&o.id).and_then(|l| l.gpu.as_ref()) else { continue };
+                film.samples = 0;
+                instant.objects = vec![uniform];
+                self.renderer.expose(&mut film, &[DrawObject { gpu, moves: true, rigid: true }], std::slice::from_ref(&instant));
+                let distances = self.renderer.distances_at(&film, u, v);
+                if distances.len() < 8 {
+                    continue;
+                }
+                let d = distances[distances.len() / 2];
+                let solid = distances.len() >= 64 && !matches!(o.source, Source::Fluid(_));
+                let best = if solid { &mut full } else { &mut thin };
+                if best.is_none_or(|(_, b)| d < b) {
+                    *best = Some((o, d));
+                }
+            }
+        }
+        let found = match (full, thin) {
+            // Thin things only count in front of scenery.
+            (Some(a), Some(b)) if a.0.is_scenery() && b.1 < a.1 => Some(b),
+            (Some(a), _) => Some(a),
+            (None, b) => b,
+        };
+        let found = found.map(|(o, d)| ((!o.is_scenery()).then_some(o.id), d));
+        self.glass = Some(film);
+        found
     }
 
     fn instant(&self, film: &Film, shot: &Shot, view: View, index: u32, total: u32) -> Instant {
