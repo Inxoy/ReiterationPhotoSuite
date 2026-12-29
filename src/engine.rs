@@ -401,7 +401,7 @@ pub fn picture_size(camera: &optics::Camera, long_side: u32) -> (u32, u32) {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     #[test]
@@ -414,7 +414,7 @@ mod tests {
     }
 
     /// None where there is no graphics card, as on a build server.
-    fn engine() -> Option<Engine> {
+    pub fn engine() -> Option<Engine> {
         let instance = wgpu::Instance::default();
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))?;
         let wanted = wgpu::DeviceDescriptor { required_limits: adapter.limits(), ..Default::default() };
