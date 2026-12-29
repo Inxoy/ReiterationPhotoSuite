@@ -96,7 +96,7 @@ File & Task \\
 \file{optics.rs} & Camera bodies, lenses, the projection for one ray bundle \\
 \file{film.rs} & Film stocks, filters, paper; exposure metering \\
 \file{motion/} & Bodies, motion capture, springs, camera moves, paths, flows \\
-\file{splat/} & Loading, built-in objects, skeleton and skinning \\
+\file{splat/} & Loading splats and models, built-in objects, skeleton and skinning \\
 \file{render/}, \file{shaders/} & Buffers, pipelines and the shader passes \\
 \bottomrule
 \end{tabularx}
@@ -215,7 +215,56 @@ A splat takes 64~bytes as loaded (\code{BaseSplat}) and 48~bytes once posed (\co
 
 \subsection{Drawing}
 
-The vertex shader projects the covariance $\Sigma$ with the derivative $J$ of the full projection, $\Sigma' = J\Sigma J^{\top}$, and draws a quad along the two axes of the resulting ellipse. Because the derivative is that of the lens matrix, the shape is also right for rays through the edge of the lens.
+The vertex shader projects the covariance $\Sigma$ with the derivative $J$ of the full projection, $\Sigma' = J\Sigma J^{\top}$, and draws a quad along the two axes of the resulting ellipse. Because the derivative is that of the lens matrix, the shape is also right for rays through the edge of the lens. The derivative only describes a small surrounding, so a large splat close beside the lens would be smeared over the whole picture. Splats that lie outside the picture and are larger than a quarter of their distance are left out.
+
+\subsection{Triangle models}
+\label{sec:mesh}
+
+Ordinary 3D models are drawn beside the splats, in the same instants. Blur, depth of field and trails therefore need no extra work. Their files are read by \file{splat/model.rs}:
+
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}lL@{}}
+\toprule
+Format & What is supported \\
+\midrule
+\file{.glb}, \file{.gltf} & Colour textures and factors, vertex colours, normal maps, cut-outs and transparency, plain emission, placed and nested parts, skinned figures in the pose of the file \\
+\file{.obj} & Polygons, normals and texture coordinates; from \file{.mtl} files the colour, colour texture, opacity and emission \\
+\file{.stl} & Text and binary, with $z$ pointing up \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Files without normals get them from their faces; faces that meet at less than about $45^\circ$ blend. Textures larger than 2048~pixels are made smaller. Metalness, roughness and animations are ignored: every surface is matt.
+
+\paragraph{Corners are splats.} Each corner of a mesh is stored as a \code{BaseSplat} with a thickness of zero, whose direction is the normal. \file{deform.wgsl} poses it with the same code as a splat, so skeletons, trailing cloth, wind and flows work on models too. There are two differences. All corners of an object share one random place within the time slice, or triangles would tear. And flows treat every corner alike, so a mesh bends where a cloud would scatter.
+
+\paragraph{Drawing.} \file{mesh.wgsl} works out light for every pixel. The normal map is applied in a frame found from the screen derivatives of position and texture coordinates, so no tangents are stored. Both sides of a triangle are drawn, and the normal is turned to the side that is seen. Opacity and cut-outs are kept at random, as in section~\ref{sec:stochastic}.
+
+The studio light is computed from the normal in the \emph{world}. It stays in place when a model turns, while the light baked into splats turns with them. Lamps and flash follow $\cos^{+}\theta$ with the true normal; no guess is needed. In the shadow maps each triangle is drawn on all six sides of a lamp's cube, so nothing is lost at the edges.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\linewidth]{both}
+\caption{The nave, a person and a boombox, as splats (left) and as triangles (right).}
+\label{fig:both}
+\end{figure}
+
+\begin{table}[ht]
+\centering
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Scene & splats & triangles \\
+\midrule
+Default: stage and dancer & 0.38 ms & 0.14 ms \\
+Old tree on the stage & 0.46 ms & 0.20 ms \\
+Church nave on the stage & 0.72 ms & 0.33 ms \\
+Hanging bulb with shadows & 0.41 ms & 0.26 ms \\
+Cathedral, 4 lamps with shadows & 3.77 ms & 4.08 ms \\
+\bottomrule
+\end{tabular}
+\caption{Time per instant at 1100~pixels on a Radeon RX~6950~XT. One run of 256 instants each.}
+\label{tab:mesh}
+\end{table}
 
 % ---------------------------------------------------------------------
 \section{Light}
@@ -288,7 +337,7 @@ six lamps (12 points) & 0.58 ms & 3.96 ms \\
 
 \subsection{Built-in objects}
 
-The program contains five kinds of objects, all compiled into it (70~MB of files):
+The program contains five kinds of objects, all compiled into it (115~MB of files):
 
 \begin{center}
 \begin{tabularx}{\linewidth}{@{}lrL@{}}
@@ -303,6 +352,10 @@ File & Number & What \\
 \bottomrule
 \end{tabularx}
 \end{center}
+
+Nearly all of them exist as splats and as triangles. \ui{Shown as} switches between the two, and nothing else about the object changes. Only the night sky, fairy lights, neon ring and plain light are always splats, as are the flames of lamps. A test compares the size, place and glowing parts of both versions of every object.
+
+\paragraph{Mesh versions.} The converters below write a \file{.mesh} file instead of splats when the output is named so; \file{tools/pack\_mesh.py} packs it. Models are simplified to at most 30\,000 triangles with meshoptimizer. Leaves cannot be simplified: a part of them is left out and the others are enlarged to cover the same area, with up to about 200\,000 triangles for a tree. Colour textures have at most 1024~pixels a side and are darkened by the occlusion map, where there is one. Rooms get a texture of coursed stone, and the darkness of corners is stored at the corners of triangles no longer than 0.7~m (1.2~m in the cathedral). Shapes are made from the same formulas as their splats by \file{splat/sheets.rs}: each sheet is divided until it differs from its curve by less than 0.5~mm or 0.04\,\% of its length, and its paint is baked into one picture of about 2.5~million pixels per shape.
 
 \paragraph{Scans.} They are CC0 models from Poly Haven, turned into splats by \file{tools/mesh_to_splat.py}. The converter spreads discs evenly over the surface, tilts them by the normal map and darkens crevices by marching through a voxel grid. The local $z$ axis of each disc points outwards, which is how the program knows where to bake the studio light. A project stores only the name of a scan. Scanned lamps carry a list of their flames and bulbs. When there are more than four, four stand in for all of them, with radii enlarged so that they give the same light together.
 
@@ -425,7 +478,7 @@ Grain is added to the density of the negative, so it shows most in the middle to
 % ---------------------------------------------------------------------
 \section{Tests}
 
-\code{cargo test -j 2} runs 28 tests in about two seconds once compiled.
+\code{cargo test -j 2} runs 34 tests in about four seconds once compiled.
 
 \begin{center}
 \begin{tabularx}{\linewidth}{@{}lL@{}}
@@ -436,20 +489,22 @@ Optics & The focal plane stays sharp and the rest does not; pinhole blur; direct
 Exposure & Every time slice is used once; the sunny-16 rule; reciprocity \\
 Movement & Standing feet do not slide; springs settle; orbits keep their subject; BVH reading and joint names \\
 Splats & PLY reading; skin weights add up to one; every built-in object can be made; shapes work at both ends of every slider and face outwards; people fit their skeletons \\
+Models & glTF, OBJ and STL reading; every mesh is as large as its splats, stands in the same place and glows where they do; room light, a lamp with shadows and flash make both equally bright \\
 Light & Lamps light other objects, fade with distance and go out; a plinth throws a shadow; an empty floor does not shadow itself \\
 Projects & Files saved before lamps existed still open; built-in objects survive saving \\
 \bottomrule
 \end{tabularx}
 \end{center}
 
-The two tests of light render real pictures and are skipped on machines without a graphics card. \code{cargo test previews -- --ignored} writes a picture of every built-in object to \file{target/previews}; the figures here come from it. The control panels, file dialogs and the look of a picture have no automatic test.
+The tests of light and brightness render real pictures and are skipped on machines without a graphics card. \code{cargo test previews -- --ignored} writes a picture of every built-in object to \file{target/previews}, and \code{cargo test compare} with the same options puts splats and triangles side by side; the figures here come from them. The control panels, file dialogs and the look of a picture have no automatic test.
 
 % ---------------------------------------------------------------------
 \section{Known limits}
 
 \begin{itemize}
   \item Light does not bounce. Only lamps cast shadows, not the flash or the room light.
-  \item Shadows and lamplight are computed once per splat, so shadow edges cannot be finer than the splats they fall on.
+  \item Shadows and lamplight are computed once per splat, so shadow edges on splats cannot be finer than the splats they fall on. Triangles have no such limit.
+  \item Triangle models are matt, and animations in their files are ignored. All of a model shares one moment per instant, so very fast limbs show steps where splats would blur; more instants help. Flows bend models but cannot scatter them.
   \item At most 16 points of light, 24 visible objects and 4 flows per object. Lamps beyond the limit are ignored for lighting, and the panel says so.
   \item Lamplight on captures relies on the thinnest axis of each splat, which can be wrong in fuzzy regions. It has not been tried on real captures yet.
   \item The program that makes the previews crashed once in six runs, while closing and after all pictures were written. The cause is not known.

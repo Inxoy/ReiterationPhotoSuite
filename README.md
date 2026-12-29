@@ -1,6 +1,6 @@
 # Reiteration
 
-A photo mode for gaussian splats, built around grainy black and white long exposures with a moving camera and moving subjects. Native Rust and wgpu (Vulkan or DirectX 12).
+A photo mode for gaussian splats and 3D models, built around grainy black and white long exposures with a moving camera and moving subjects. Native Rust and wgpu (Vulkan or DirectX 12).
 
 **State: early.** It builds, passes its tests and runs on Windows 11 with an AMD card. Expect to tune some values.
 
@@ -10,7 +10,7 @@ Needs [Rust](https://rustup.rs) 1.82 or newer and, on Windows, the Visual Studio
 
     cargo run --release -j 2
 
-`cargo test -j 2` checks the maths and the lighting without opening a window. `cargo test previews -- --ignored` puts a picture of every built-in object in `target/previews`.
+`cargo test -j 2` checks the maths and the lighting without opening a window. `cargo test previews -- --ignored` puts a picture of every built-in object in `target/previews`, and `cargo test compare -- --ignored` compares their splat and model versions.
 
 ## How a picture is made
 
@@ -33,6 +33,12 @@ A picture is the sum of many instants (512 by default). Each has its own moment 
 They stack: a walking person can trail their hair and turn to smoke halfway through.
 
 To move a captured person: add the splat, turn it upright and facing you, press *Make this a person*, then drag the joints onto the body.
+
+## Splats or 3D models
+
+Splats and ordinary triangle models can be mixed in one picture. *Add > 3D model…* opens glTF (`.glb`, `.gltf`), OBJ and STL files. *Fit into the picture* under *Placement* helps when a file uses other units. *Make this a person* works on models too.
+
+Nearly every built-in object comes in both forms. *Add things as*, at the top of the *Add* menu, chooses for new objects, and *Shown as* switches one that is already there. Models have crisp edges and finer textures and usually draw faster. Splats are softer, and smoke or shatter can take them apart.
 
 ## Built-in objects and lamps
 
@@ -58,6 +64,9 @@ Right-drag looks, middle-drag slides, WASD and QE move (Shift is faster), the wh
 
 ## Known limits
 
+- 3D models are drawn matt: metalness, roughness and the animations in a file are ignored. Glowing parts of a file shine but do not light other objects.
+- A model moves as one piece within an instant. Very fast limbs need more instants than splats do to blur without steps.
+- Flows bend a model but cannot scatter it.
 - Splats use base colour only. View-dependent colour is ignored, and light baked into a capture stays as it was: lamps add to it.
 - Automatic skinning goes by distance. Arms held against the body will pull on the torso; an A-pose capture works much better. Long narrow coats can tear when the legs move apart.
 - Film stocks and lenses approximate types, and are not measurements of real products.
