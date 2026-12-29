@@ -4,6 +4,15 @@ A photo mode for gaussian splats and 3D models, built around grainy black and wh
 
 **State: early.** It builds, passes its tests and runs on Windows 11 with an AMD card. Expect to tune some values.
 
+<p>
+<img src="docs/photos/20_spiral.jpg" width="24%" alt="Spiral stairs">
+<img src="docs/photos/03_vespers.jpg" width="24%" alt="A church lit by its windows">
+<img src="docs/photos/13_gone_by_midnight.jpg" width="24%" alt="A person turning to smoke">
+<img src="docs/photos/26_spirit_photograph.jpg" width="24%" alt="A ghost before a throne">
+</p>
+
+[30 photos taken with it](docs/photos/README.md), each with a project file to open and change.
+
 ## Running it
 
 Needs [Rust](https://rustup.rs) 1.82 or newer and, on Windows, the Visual Studio C++ build tools. The first build compiles a few hundred dependencies and is heavy. `-j 2` keeps it to two cores:

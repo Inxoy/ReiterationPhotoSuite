@@ -496,7 +496,7 @@ Projects & Files saved before lamps existed still open; built-in objects survive
 \end{tabularx}
 \end{center}
 
-The tests of light and brightness render real pictures and are skipped on machines without a graphics card. \code{cargo test previews -- --ignored} writes a picture of every built-in object to \file{target/previews}, and \code{cargo test compare} with the same options puts splats and triangles side by side; the figures here come from them. The control panels, file dialogs and the look of a picture have no automatic test.
+The tests of light and brightness render real pictures and are skipped on machines without a graphics card. \code{cargo test previews -- --ignored} writes a picture of every built-in object to \file{target/previews}, and \code{cargo test compare} with the same options puts splats and triangles side by side; the figures here come from them. \code{cargo test photos} takes the 30 photographs in \file{docs/photos} again, each with its project file. It measures every finished exposure and sets the scene brightness so that a chosen share of the print stays below a chosen tone. The setups are in \file{src/photos.rs}. The control panels, file dialogs and the look of a picture have no automatic test.
 
 % ---------------------------------------------------------------------
 \section{Known limits}
@@ -513,6 +513,23 @@ The tests of light and brightness render real pictures and are skipped on machin
   \item Film stocks and lenses approximate types. They are not measurements of real products.
   \item So far the program has only been run on Windows~11 with one AMD graphics card, using Vulkan.
 \end{itemize}
+
+\begin{figure}[p]
+\centering
+\includegraphics[height=.27\textheight]{../../photos/20_spiral}\hfill
+\includegraphics[height=.27\textheight]{../../photos/03_vespers}\hfill
+\includegraphics[height=.27\textheight]{../../photos/13_gone_by_midnight}
+
+\medskip
+\includegraphics[width=.485\linewidth]{../../photos/10_candles_in_the_crypt}\hfill
+\includegraphics[width=.485\linewidth]{../../photos/24_visiting_hours}
+
+\medskip
+\includegraphics[width=.485\linewidth]{../../photos/21_the_barber}\hfill
+\includegraphics[width=.485\linewidth]{../../photos/16_endgame}
+\caption{Seven of the 30 photographs in \file{docs/photos}.}
+\label{fig:photos}
+\end{figure}
 
 \begin{thebibliography}{9}
 \bibitem{haeberli} P.~Haeberli, K.~Akeley. The accumulation buffer: hardware support for high-quality rendering. \emph{SIGGRAPH}, 1990.
