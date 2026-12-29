@@ -38,7 +38,9 @@ To move a captured person: add the splat, turn it upright and facing you, press 
 
 *Add* has 14 people, over 60 scanned sculptures, pieces of furniture, objects, plants and lamps, sets and a night sky. `assets/README.md` says where they come from.
 
-*Shapes, any size* and *Church* are made from formulas. Stairs, spiral stairs, columns, arches, a pipe organ, pews and so on have sliders under *Shape*: how many steps or pipes, how wide, how tall. *Church > Whole church* builds a complete one with organ, windows, altar and pews.
+*Rooms* has nine places to photograph in, from the audio plugin Rysum: a cathedral, the Philips Pavilion of 1958, a crypt, a cloister and more. Adding one hides the stage.
+
+*Shapes, any size* and *Church* are made from formulas. Stairs, spiral stairs, columns, arches, a pipe organ, rows of organ pipes, pews and so on have sliders under *Shape*: how many steps or pipes, how wide, how tall. *Church > Whole church* builds a complete one with organ, windows, altar and pews.
 
 Lamps light other objects, also while they move. To light a scene with them:
 

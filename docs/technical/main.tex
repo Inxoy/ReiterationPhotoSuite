@@ -288,7 +288,7 @@ six lamps (12 points) & 0.58 ms & 3.96 ms \\
 
 \subsection{Built-in objects}
 
-The program contains four kinds of objects, all compiled into it (38~MB of files):
+The program contains five kinds of objects, all compiled into it (70~MB of files):
 
 \begin{center}
 \begin{tabularx}{\linewidth}{@{}lrL@{}}
@@ -297,13 +297,16 @@ File & Number & What \\
 \midrule
 \file{splat/props.rs} & 17 & The first objects. Eight contain a scan, the rest are formulas of a fixed size \\
 \file{splat/scans.rs} & 61 & Scanned sculptures, furniture, things, plants and lamps \\
+\file{splat/scans.rs} & 9 & Rooms from Rysum, such as a cathedral and the Philips Pavilion \\
 \file{splat/scans.rs} & 14 & People, each with a skeleton \\
-\file{splat/shapes.rs} & 16 & Shapes with adjustable sizes \\
+\file{splat/shapes.rs} & 20 & Shapes with adjustable sizes, four of them organ pipes \\
 \bottomrule
 \end{tabularx}
 \end{center}
 
 \paragraph{Scans.} They are CC0 models from Poly Haven, turned into splats by \file{tools/mesh_to_splat.py}. The converter spreads discs evenly over the surface, tilts them by the normal map and darkens crevices by marching through a voxel grid. The local $z$ axis of each disc points outwards, which is how the program knows where to bake the studio light. A project stores only the name of a scan. Scanned lamps carry a list of their flames and bulbs. When there are more than four, four stand in for all of them, with radii enlarged so that they give the same light together.
+
+\paragraph{Rooms.} They are models from the audio plugin Rysum, exported as OBJ files and turned into splats by \file{tools/room_to_splat.py}. A room is closed all round, so splats on the outside of its walls would be wasted. The converter fills the space with cells of 8 to 28~cm, finds those connected with the place of the camera, and keeps only surfaces that border on them. Small triangles get denser and smaller splats than large ones, and no disc is centred closer than about its own size to an edge, which keeps edges straight. Corners are darkened by marching up to 2.5~m through the cells. Glass and lampshades are stored fully opaque and everything else slightly less, which is how the program knows what glows. Studio light would leave ceilings black, so rooms get half of their light evenly from all sides. The Philips Pavilion is kept from both sides and stands on widened ground, because it is first seen from outside.
 
 \paragraph{People.} They come from Microsoft's Rocketbox library (MIT licence). \file{tools/avatar_to_splat.py} reads the FBX files directly and writes about 90\,000 splats and the 22 joints that the program's skeleton needs, taken from the skeleton of the avatar itself. Heads get five times as many splats for their area as the rest. The people are bound to their joints by distance, like any other capture, so they can walk, dance and follow motion capture.
 
@@ -312,6 +315,8 @@ File & Number & What \\
   s = \max\left(\sqrt{1.35\,A / 260\,000},\ 6~\mathrm{mm}\right),
 \end{equation}
 so a cathedral costs no more than a footstool, but has coarser detail. Within a sheet the discs follow the same kind of quasi-random sequence as the rays~\cite{roberts}. \ui{Whole church} adds seven of these shapes at once: a nave with a ribbed vault, an organ, two windows, an altar and two blocks of pews. The windows and candles are lamps and use 12 of the 16 points of light.
+
+Organ pipes come in rows, each a semitone above the one before: pipe $i$ has the length $\ell_i = \ell_0\,2^{-i/12}$ and a radius that falls with $\ell^{3/4}$, so short pipes are relatively wider. There are open metal pipes, stopped wooden pipes, reed pipes with a boot and a funnel, and the glass \ui{Vox humana} with a glowing collar for each of eight harmonics. Their forms follow the pipes in Rysum's 3D view; the code is new.
 
 Everything made from formulas uses a fixed random seed, so a saved project always looks the same.
 
@@ -339,6 +344,18 @@ Everything made from formulas uses a fixed random seed, so a saved project alway
 \includegraphics[width=.32\linewidth]{candelabra}
 \caption{A built-in person standing and walking, spiral stairs made from a formula, and a scanned candelabra that lights the scene.}
 \label{fig:more}
+\end{figure}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=.485\linewidth]{pavilion}\hfill
+\includegraphics[width=.485\linewidth]{cathedral}
+
+\medskip
+\includegraphics[width=.485\linewidth]{reeds}\hfill
+\includegraphics[width=.485\linewidth]{vox}
+\caption{From Rysum: the Philips Pavilion, the cathedral lit by its windows, reed pipes and the vox humana.}
+\label{fig:rysum}
 \end{figure}
 
 % ---------------------------------------------------------------------
@@ -435,6 +452,7 @@ The two tests of light render real pictures and are skipped on machines without 
   \item Shadows and lamplight are computed once per splat, so shadow edges cannot be finer than the splats they fall on.
   \item At most 16 points of light, 24 visible objects and 4 flows per object. Lamps beyond the limit are ignored for lighting, and the panel says so.
   \item Lamplight on captures relies on the thinnest axis of each splat, which can be wrong in fuzzy regions. It has not been tried on real captures yet.
+  \item The program that makes the previews crashed once in six runs, while closing and after all pictures were written. The cause is not known.
   \item Automatic skinning goes by distance. Arms held against the body pull on the torso, and long narrow coats, such as that of the built-in cook, can tear when the legs move apart.
   \item View-dependent colour, compressed PLY files and per-frame (4D) captures are not supported.
   \item Film stocks and lenses approximate types. They are not measurements of real products.
