@@ -64,3 +64,25 @@ project file beside it (`.json`): *Open* it in the app to see how it was set up 
 <td width="33%" valign="top"><a href="29_halo.jpg"><img src="29_halo.jpg" alt="Halo"></a><br><b>Halo</b><br>A neon ring on film without anti-halation layer. <a href="29_halo.json">Project</a></td>
 <td width="33%" valign="top"><a href="30_who_is_there.jpg"><img src="30_who_is_there.jpg" alt="Who is there?"></a><br><b>Who is there?</b><br>A storm lantern held in the hand, in the stair tower. <a href="30_who_is_there.json">Project</a></td>
 </tr></table>
+
+<table><tr>
+<td width="33%" valign="top"><a href="31_river_of_colours.jpg"><img src="31_river_of_colours.jpg" alt="River of colours"></a><br><b>River of colours</b><br>It parts around a person. Two seconds, vivid colour film. <a href="31_river_of_colours.json">Project</a></td>
+<td width="33%" valign="top"><a href="32_smoke_dance.jpg"><img src="32_smoke_dance.jpg" alt="Smoke dance"></a><br><b>Smoke dance</b><br>Coloured smoke from both hands of a turning dancer. <a href="32_smoke_dance.json">Project</a></td>
+<td width="33%" valign="top"><a href="33_fire_in_the_crypt.jpg"><img src="33_fire_in_the_crypt.jpg" alt="Fire in the crypt"></a><br><b>Fire in the crypt</b><br>The fire is the lamp. <a href="33_fire_in_the_crypt.json">Project</a></td>
+</tr></table>
+
+<table><tr>
+<td width="33%" valign="top"><a href="34_the_end_of_an_emperor.jpg"><img src="34_the_end_of_an_emperor.jpg" alt="The end of an emperor"></a><br><b>The end of an emperor</b><br>A marble bust in 160 pieces, one white and one red lamp. <a href="34_the_end_of_an_emperor.json">Project</a></td>
+<td width="33%" valign="top"><a href="35_dominoes.jpg"><img src="35_dominoes.jpg" alt="Dominoes"></a><br><b>Dominoes</b><br>48 of them, 2.5 seconds. <a href="35_dominoes.json">Project</a></td>
+<td width="33%" valign="top"><a href="36_before_the_falls.jpg"><img src="36_before_the_falls.jpg" alt="Before the falls"></a><br><b>Before the falls</b><br>Falling paint and ground fog, one second. <a href="36_before_the_falls.json">Project</a></td>
+</tr></table>
+
+<table><tr>
+<td width="33%" valign="top"><a href="37_rain_under_the_lamp.jpg"><img src="37_rain_under_the_lamp.jpg" alt="Rain under the lamp"></a><br><b>Rain under the lamp</b><br>A warm and a blue light, wind from the left. <a href="37_rain_under_the_lamp.json">Project</a></td>
+<td width="33%" valign="top"><a href="38_everything_bounces.jpg"><img src="38_everything_bounces.jpg" alt="Everything bounces"></a><br><b>Everything bounces</b><br>150 balls, a second after they were dropped. <a href="38_everything_bounces.json">Project</a></td>
+<td width="33%" valign="top"><a href="39_painted_marble.jpg"><img src="39_painted_marble.jpg" alt="Painted marble"></a><br><b>Painted marble</b><br>Paint poured over a bust, 1/8 s. <a href="39_painted_marble.json">Project</a></td>
+</tr></table>
+
+<table><tr>
+<td width="33%" valign="top"><a href="40_through_the_wall.jpg"><img src="40_through_the_wall.jpg" alt="Through the wall"></a><br><b>Through the wall</b><br>A heavy ball and a loose brick wall, 1/30 s. <a href="40_through_the_wall.json">Project</a></td>
+</tr></table>

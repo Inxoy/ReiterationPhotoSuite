@@ -6,7 +6,7 @@
 
 use crate::{
     engine::{picture_size, tests::engine, View},
-    motion::{body::BodyMotion, camera::CameraMove, flow::Flow, path::PathKind},
+    motion::{body::BodyMotion, camera::CameraMove, flow::Flow, path::PathKind, physics::Physics},
     optics::Pose,
     project::{church, Attach, Object, Project, Source},
     splat::{props::Prop, scans, shapes::{Pipe, Shape}},
@@ -81,6 +81,12 @@ fn person(key: &str, at: Vec3, turn: f32, motion: BodyMotion) -> Object {
 
 fn standing() -> BodyMotion {
     BodyMotion { arms_down: 0.9, ..BodyMotion::default() }
+}
+
+fn flowing(name: &str, at: Vec3) -> Object {
+    let mut o = Object::from_fluid(1, name);
+    o.placement.position = at;
+    o
 }
 
 /// An unseen lamp, as a photographer would hide one outside the picture.
@@ -472,6 +478,143 @@ fn photos() -> Vec<Photo> {
     camera(&mut p, 0, 0, 21.0, 4.0, 1.5, vec3(0.0, 0.8, 2.6), vec3(0.0, 1.9, -1.6));
     p.develop.film = 1;
     take("30_who_is_there", p, Some((0.95, 0.8)));
+
+    // Colour film, with water, smoke and things that fall.
+    let mut p = dark(-1.5);
+    let mut river = flowing("River of colours", vec3(0.4, 0.05, -6.5));
+    if let Source::Fluid(f) = &mut river.source {
+        (f.area.x, f.count, f.life) = (1.5, 80_000, 12.0);
+    }
+    add(&mut p, river);
+    add(&mut p, person("woman_dress", vec3(0.35, 0.0, -1.6), 15.0, standing()));
+    add(&mut p, lamp(vec3(-3.0, 3.2, 1.5), 0.3, 8.0));
+    camera(&mut p, 0, 2, 35.0, 8.0, 2.0, vec3(0.0, 1.9, 3.2), vec3(0.1, 0.7, -2.0));
+    p.shot.camera.portrait = true;
+    p.shot.moment = 14.0;
+    p.develop.film = 12;
+    take("31_river_of_colours", p, Some((0.85, 0.72)));
+
+    let mut p = dark(-4.5);
+    let mut dancer = person("dancer", vec3(0.0, 0.0, 0.0), 0.0, BodyMotion { spin: 150.0, ..BodyMotion::preset("Whirl") });
+    dancer.id = p.next_id();
+    let host = dancer.id;
+    p.shot.objects.push(dancer);
+    for joint in [18, 19] {
+        let mut smoke = flowing("Coloured smoke", Vec3::ZERO);
+        smoke.placement.rotation = Vec3::ZERO;
+        smoke.attach = Some(Attach { object: host, joint });
+        if let Source::Fluid(f) = &mut smoke.source {
+            (f.speed, f.life, f.count, f.weight, f.density, f.turbulence, f.growth) = (0.02, 3.5, 50_000, 0.03, 0.06, 0.16, 2.5);
+            f.colors = if joint == 18 { vec![vec3(0.9, 0.05, 0.3), vec3(0.95, 0.3, 0.02)] } else { vec![vec3(0.02, 0.2, 0.75), vec3(0.02, 0.5, 0.5)] };
+        }
+        add(&mut p, smoke);
+    }
+    add(&mut p, lamp(vec3(-2.6, 2.6, 2.0), 0.25, 9.0));
+    add(&mut p, lamp(vec3(2.8, 2.0, -1.8), 0.25, 9.0));
+    camera(&mut p, 0, 3, 50.0, 5.6, 0.125, vec3(0.0, 1.2, 5.0), vec3(0.0, 1.25, 0.0));
+    p.shot.camera.portrait = true;
+    p.shot.moment = 7.05;
+    p.develop.film = 10;
+    take("32_smoke_dance", p, Some((0.85, 0.72)));
+
+    let mut p = room("rooms/crypt", -3.5);
+    add(&mut p, flowing("Fire", vec3(0.0, 0.05, 0.0))).throw = Some(9.0);
+    let mut sparks = flowing("Sparks", vec3(0.0, 0.5, 0.0));
+    if let Source::Fluid(f) = &mut sparks.source {
+        (f.count, f.speed, f.weight, f.turbulence, f.life) = (90, 2.0, -0.05, 1.2, 1.8);
+    }
+    add(&mut p, sparks);
+    add(&mut p, person("man_hood", vec3(-1.1, 0.0, -0.4), 75.0, standing()));
+    camera(&mut p, 0, 2, 35.0, 2.8, 0.5, vec3(0.4, 1.3, 3.9), vec3(-0.3, 1.0, 0.0));
+    p.shot.moment = 5.0;
+    p.develop.film = 13;
+    take("33_fire_in_the_crypt", p, Some((0.9, 0.7)));
+
+    let mut p = dark(-3.5);
+    let mut bust = prop(Prop::Bust, vec3(0.0, 0.0, 0.0), 0.0);
+    bust.physics = Some(Physics { pieces: 160, burst: 3.0, starts: 0.2, ..Physics::preset("Explode", 1.6).0 });
+    add(&mut p, bust);
+    add(&mut p, lamp(vec3(-2.2, 2.4, 1.6), 0.2, 9.0));
+    let mut red = lamp(vec3(2.4, 1.4, -1.2), 0.2, 9.0);
+    red.tint = vec3(1.0, 0.25, 0.1);
+    add(&mut p, red);
+    camera(&mut p, 0, 3, 50.0, 4.0, 1.0 / 60.0, vec3(0.0, 1.15, 3.7), vec3(0.0, 1.15, 0.0));
+    p.shot.moment = 0.36;
+    p.develop.film = 11;
+    take("34_the_end_of_an_emperor", p, Some((0.85, 0.6)));
+
+    let mut p = dark(-1.0);
+    add(&mut p, shape(Shape::Dominoes { count: 48, height: 0.34, gap: 0.14, turn: 310.0 }, vec3(0.0, 0.0, -1.0), 0.0));
+    camera(&mut p, 0, 2, 35.0, 11.0, 2.5, vec3(0.0, 2.5, 3.1), vec3(0.0, 0.0, -0.6));
+    p.shot.moment = 1.2;
+    p.develop.film = 11;
+    take("35_dominoes", p, Some((0.85, 0.7)));
+
+    let mut p = dark(-1.5);
+    let mut fall = flowing("Waterfall", vec3(0.0, 4.6, -2.4));
+    if let Source::Fluid(f) = &mut fall.source {
+        (f.area.x, f.count) = (2.2, 110_000);
+        f.colors = vec![vec3(0.02, 0.32, 0.45), vec3(0.45, 0.7, 0.75), vec3(0.03, 0.12, 0.5)];
+    }
+    add(&mut p, fall);
+    add(&mut p, person("woman_skirt", vec3(-0.2, 0.0, -1.0), 180.0, standing()));
+    add(&mut p, flowing("Ground fog", vec3(0.0, 0.1, -1.5)));
+    add(&mut p, lamp(vec3(-3.0, 3.5, 0.0), 0.4, 9.0));
+    camera(&mut p, 0, 2, 35.0, 11.0, 1.0, vec3(0.0, 1.2, 4.2), vec3(0.0, 1.7, -2.0));
+    p.shot.camera.portrait = true;
+    p.shot.moment = 9.0;
+    p.develop.film = 10;
+    take("36_before_the_falls", p, Some((0.85, 0.75)));
+
+    let mut p = dark(-5.5);
+    add(&mut p, prop(Prop::StreetLamp, vec3(-0.9, 0.0, -1.0), 0.0));
+    let glow = p.shot.objects.last_mut().unwrap();
+    (glow.throw, glow.tint) = (Some(10.0), vec3(1.0, 0.6, 0.28));
+    add(&mut p, person("man_suit", vec3(0.3, 0.0, -0.7), -25.0, standing()));
+    add(&mut p, flowing("Rain", vec3(0.0, 6.0, -1.0)));
+    let mut blue = lamp(vec3(3.0, 3.0, -4.0), 0.3, 9.0);
+    blue.tint = vec3(0.25, 0.45, 1.0);
+    add(&mut p, blue);
+    p.shot.world.wind = vec3(1.5, 0.0, 0.0);
+    camera(&mut p, 0, 2, 35.0, 2.8, 1.0 / 30.0, vec3(0.2, 1.3, 4.4), vec3(-0.1, 1.6, -1.0));
+    p.shot.camera.portrait = true;
+    p.shot.moment = 4.0;
+    p.develop.film = 13;
+    take("37_rain_under_the_lamp", p, Some((0.9, 0.6)));
+
+    let mut p = dark(-1.0);
+    add(&mut p, shape(Shape::Balls { count: 150, radius: 0.09, height: 1.2 }, vec3(0.0, 0.0, -1.0), 0.0));
+    add(&mut p, person("woman_jacket", vec3(0.0, 0.0, -2.6), 0.0, standing()));
+    camera(&mut p, 0, 2, 35.0, 8.0, 1.0 / 15.0, vec3(0.0, 1.1, 3.8), vec3(0.0, 1.05, -1.0));
+    p.shot.moment = 1.0;
+    p.develop.film = 12;
+    take("38_everything_bounces", p, Some((0.85, 0.7)));
+
+    let mut p = dark(-1.8);
+    let mut paint = flowing("Pouring paint", vec3(0.0, 2.6, 0.0));
+    if let Source::Fluid(f) = &mut paint.source {
+        f.area = vec3(0.035, 0.0, 0.035);
+        (f.count, f.speed, f.bounce, f.spread) = (22_000, 0.6, 0.12, 2.0);
+    }
+    add(&mut p, paint);
+    add(&mut p, prop(Prop::Bust, Vec3::ZERO, 20.0));
+    add(&mut p, lamp(vec3(-2.0, 2.4, 2.0), 0.3, 8.5));
+    camera(&mut p, 0, 6, 85.0, 5.6, 0.125, vec3(0.0, 1.35, 4.2), vec3(0.0, 1.2, 0.0));
+    p.shot.camera.portrait = true;
+    p.shot.moment = 5.0;
+    p.develop.film = 12;
+    take("39_painted_marble", p, Some((0.85, 0.7)));
+
+    let mut p = dark(-2.0);
+    add(&mut p, shape(Shape::Bricks { across: 11, rows: 13, size: 0.24 }, vec3(0.0, 0.0, -1.0), 0.0));
+    let mut ball = prop(Prop::Ball, vec3(0.75, 0.95, -2.3), 0.0);
+    ball.physics = Some(Physics { velocity: vec3(-1.0, 1.0, 9.0), density: 6000.0, ..Physics::default() });
+    add(&mut p, ball);
+    add(&mut p, lamp(vec3(-2.6, 2.6, 2.0), 0.3, 9.0));
+    camera(&mut p, 0, 2, 35.0, 5.6, 1.0 / 30.0, vec3(-0.6, 1.0, 4.2), vec3(0.1, 0.9, -1.0));
+    p.shot.moment = 0.28;
+    p.develop.film = 11;
+    take("40_through_the_wall", p, Some((0.85, 0.65)));
 
     all
 }
