@@ -101,3 +101,23 @@ which also writes the joints of the skeleton.
 | `man_denim` | Male_Adult_12 |
 | `pilot` | Pilot_Male_01 |
 | `firefighter` | Fire_Male_04 |
+
+# Rooms
+
+The files in `rooms/` are made from the room models of Rysum, an audio plugin,
+Copyright (c) Christoffer Schöne and the Rysum contributors. Rysum's source is
+released under the AGPLv3; its models are used here with permission. They were
+exported as OBJ files and converted with `tools/room_to_splat.py`. The form of the
+organ pipes in `src/splat/shapes.rs` follows Rysum too.
+
+| File | Model | Options |
+| --- | --- | --- |
+| `chapel.spz` | Kapelle | `350000 .5 .11 --start 6` |
+| `hall_church.spz` | Hallenkirche | `550000 .5 .27 --start 6.5` |
+| `crypt.spz` | Krypta | `380000 .5 .31 --start 5.6` |
+| `rotunda.spz` | Rotunde | `380000 .5 .5` |
+| `cloister.spz` | Kreuzgang | `450000 .5 .42` |
+| `stair_tower.spz` | Treppenturm | `400000 .5 .5` |
+| `cathedral.spz` | Kathedrale | `1100000 .5 .354 --start 6.5` |
+| `philips_pavilion.spz` | Philips-Pavillon | `560000 .6 .52 --outside --ground` |
+| `red_room.spz` | Roter Raum | `400000 .5 .263 --start 5.8` |
