@@ -116,6 +116,27 @@ def openness(p, n, rng):
     return free / rays
 
 
+def pack(target, p, n, c, size, alpha):
+    """Writes flat discs of the given sizes, facing along the normals, as .spz."""
+    # Shortest turn from +Z to the normal.
+    q = np.stack([-n[:, 1], n[:, 0], np.zeros(len(n)), 1 + n[:, 2]], 1)
+    q[n[:, 2] < -0.9999] = [1, 0, 0, 0]
+    q = unit(q)
+    byte = lambda v: np.clip(np.round(v), 0, 255).astype(np.uint8)
+    fixed = np.round(p * 4096).astype("<i4").view(np.uint8).reshape(-1, 3, 4)[:, :, :3]
+    scale = np.log(np.stack([size, size, size * 0.15], 1))
+    body = b"".join([
+        struct.pack("<IIIBBBB", 0x5053474E, 2, len(p), 0, 12, 0, 0),
+        fixed.tobytes(),
+        byte(alpha).tobytes(),
+        byte(((c - 0.5) / 0.2820948 * 0.15 + 0.5) * 255).tobytes(),
+        byte((scale + 10) * 16).tobytes(),
+        byte((q[:, :3] + 1) * 127.5).tobytes(),
+    ])
+    target.write_bytes(gzip.compress(body, 9, mtime=0))
+    print(f"{target.name}: {len(p)} splats, {target.stat().st_size / 1e6:.2f} MB, size {np.round(np.ptp(p, axis=0), 2)}")
+
+
 def convert(source, target, count, **parts_to_use):
     write(list(triangles(source, **parts_to_use)), target, count)
 
@@ -157,24 +178,7 @@ def write(parts, target, count, detail=None):
     moved = -np.array([(lo[0] + hi[0]) / 2, lo[1], (lo[2] + hi[2]) / 2])
     p = p + moved
     c = np.clip(c, 0.02, 1) * (0.25 + 0.75 * openness(p, n, rng)[:, None]) ** (1 / 2.2)
-
-    # Shortest turn from +Z to the normal.
-    q = np.stack([-n[:, 1], n[:, 0], np.zeros(len(n)), 1 + n[:, 2]], 1)
-    q[n[:, 2] < -0.9999] = [1, 0, 0, 0]
-    q = unit(q)
-    byte = lambda v: np.clip(np.round(v), 0, 255).astype(np.uint8)
-    fixed = np.round(p * 4096).astype("<i4").view(np.uint8).reshape(-1, 3, 4)[:, :, :3]
-    scale = np.log(np.stack([size, size, size * 0.15], 1))
-    body = b"".join([
-        struct.pack("<IIIBBBB", 0x5053474E, 2, len(p), 0, 12, 0, 0),
-        fixed.tobytes(),
-        np.full(len(p), 242, np.uint8).tobytes(),
-        byte(((c - 0.5) / 0.2820948 * 0.15 + 0.5) * 255).tobytes(),
-        byte((scale + 10) * 16).tobytes(),
-        byte((q[:, :3] + 1) * 127.5).tobytes(),
-    ])
-    target.write_bytes(gzip.compress(body, 9, mtime=0))
-    print(f"{target.name}: {len(p)} splats, {target.stat().st_size / 1e6:.2f} MB, size {np.round(hi - lo, 2)}")
+    pack(target, p, n, c, size, np.full(len(p), 242))
     return moved
 
 
