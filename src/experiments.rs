@@ -94,8 +94,8 @@ pub fn photos() -> Vec<Photo> {
     let mut p = room("rooms/cathedral", 0.0);
     add(&mut p, scan("horse_statue", vec3(0.0, 0.0, 0.0), 0.0));
     add(&mut p, tinted(lamp(vec3(-1.5, 3.0, 1.0), 0.2, 8.0), vec3(1.0, 0.4, 0.15)));
-    camera(&mut p, 0, 2, 35.0, 8.0, 8.0, vec3(1.7, 0.75, 2.0), vec3(0.0, 0.62, 0.0));
-    p.shot.moves = CameraMove { orbit: 200.0, timing: Timing::HoldThenMove, hold: 0.3, ..CameraMove::default() };
+    camera(&mut p, 0, 2, 35.0, 8.0, 8.0, vec3(0.3, 1.02, 2.3), vec3(0.0, 0.74, 0.0));
+    p.shot.moves = CameraMove { orbit: 200.0, timing: Timing::HoldThenMove, hold: 0.12, ..CameraMove::default() };
     p.develop.film = 11;
     take("46_carousel", p, Some((0.85, 0.75)));
 
