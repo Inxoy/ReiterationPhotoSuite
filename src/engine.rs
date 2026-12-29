@@ -5,7 +5,7 @@ use crate::{
     optics::{self, sample_pupil, OVERSCAN},
     project::{turn_quat, Object, Shot, Source},
     render::*,
-    splat::{load, procedural, rig, Cloud},
+    splat::{load, procedural, rig, scans, Cloud},
 };
 use glam::{Mat4, Quat, Vec2, Vec3};
 use std::{
@@ -45,6 +45,13 @@ pub struct Engine {
     /// Show figures in their captured pose while the skeleton is being placed.
     pub rest_pose_of: Option<u64>,
     pub messages: Vec<String>,
+}
+
+fn on_shelf(cloud: Option<Cloud>, key: &str, messages: &mut Vec<String>) -> Option<Cloud> {
+    if cloud.is_none() {
+        messages.push(format!("this version has no built-in object called '{key}'"));
+    }
+    cloud
 }
 
 impl Engine {
@@ -93,6 +100,9 @@ impl Engine {
                     Source::Stage => Some(procedural::stage()),
                     Source::Light { radius } => Some(procedural::orb(*radius)),
                     Source::Prop(prop) => Some(prop.cloud()),
+                    Source::Shape(shape) => Some(shape.cloud()),
+                    Source::Scan(key) => on_shelf(scans::scan(key).map(|s| s.cloud()), key, &mut self.messages),
+                    Source::Person(key) => on_shelf(scans::person(key).map(|p| p.cloud()), key, &mut self.messages),
                     Source::File { path, turn } => {
                         self.load_in_background(object.id, path.clone(), *turn);
                         None
@@ -498,7 +508,7 @@ mod tests {
     #[test]
     #[ignore = "makes pictures to look at"]
     fn previews() {
-        use crate::{motion::path::PathKind, project::Project, splat::props::*};
+        use crate::{motion::path::PathKind, optics::Pose, project::Project, splat::{props::*, scans, shapes}};
         let mut engine = engine().expect("a graphics card");
         let folder = std::path::Path::new("target/previews");
         std::fs::create_dir_all(folder).unwrap();
@@ -508,6 +518,51 @@ mod tests {
             image::RgbImage::from_raw(w, h, bytes).unwrap().save(folder.join(name)).unwrap();
         };
         save("default.png", &Project::default());
+        let empty = || {
+            let mut p = Project::default();
+            p.shot.objects.truncate(1);
+            p
+        };
+        for scan in scans::SCANS {
+            let mut p = Project::default();
+            p.shot.objects.push(Object::from_scan(9, scan));
+            if !scan.lamps().is_empty() {
+                p.shot.light.room = -5.0;
+            }
+            save(&format!("scan_{}.png", scan.key), &p);
+        }
+        for person in scans::PEOPLE {
+            let mut p = empty();
+            p.shot.camera.shutter = 0.01;
+            p.shot.light.room = 6.6;
+            let mut still = Object::from_person(8, person);
+            still.placement.position.x = -0.8;
+            let mut moving = Object::from_person(9, person);
+            moving.placement.position.x = 0.7;
+            moving.figure.as_mut().unwrap().motion = crate::motion::body::BodyMotion::preset("Walk");
+            p.shot.moment = 0.3;
+            p.shot.objects.extend([still, moving]);
+            save(&format!("person_{}.png", person.key), &p);
+        }
+        for &shape in shapes::CHURCH.iter().chain(shapes::SHAPES) {
+            let mut p = empty();
+            p.shot.objects.push(Object::from_shape(9, shape));
+            p.shot.camera.pose = Pose::look_at(Vec3::new(1.5, 2.2, 7.5), Vec3::new(0.0, 1.7, -1.0));
+            if !shape.lamps().is_empty() {
+                p.shot.light.room = -5.0;
+            }
+            save(&format!("shape_{}.png", shape.name().replace(' ', "_")), &p);
+        }
+        for room in [0.0, -4.0] {
+            let mut p = Project::default();
+            p.shot.objects[0].visible = false;
+            p.shot.objects.extend(crate::project::church(20));
+            p.shot.light.room = room;
+            p.shot.camera.focal = 28.0;
+            p.shot.camera.pose = Pose::look_at(Vec3::new(0.0, 1.6, 3.6), Vec3::new(0.0, 2.6, -6.0));
+            p.shot.objects[1].placement.position.z = -2.5;
+            save(&format!("church{room}.png"), &p);
+        }
         for &prop in THINGS.iter().chain(LAMPS).chain(SETS) {
             let mut p = Project::default();
             p.shot.objects.push(Object::from_shelf(9, prop));

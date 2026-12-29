@@ -4,6 +4,8 @@ pub mod load;
 pub mod procedural;
 pub mod props;
 pub mod rig;
+pub mod scans;
+pub mod shapes;
 
 use crate::render::BaseSplat;
 use glam::{Quat, Vec3};

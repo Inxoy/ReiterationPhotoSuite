@@ -34,13 +34,24 @@ pub enum Prop {
 
 pub const THINGS: &[Prop] = &[Prop::Bust, Prop::Statue, Prop::Clock, Prop::RockingChair, Prop::CoveredCar, Prop::Tree, Prop::Ball, Prop::Plinth];
 pub const LAMPS: &[Prop] = &[Prop::Bulb, Prop::Candle, Prop::Lantern, Prop::StreetLamp, Prop::Tube, Prop::FairyLights];
-pub const SETS: &[Prop] = &[Prop::Backdrop, Prop::Stairs, Prop::Stars];
+pub const SETS: &[Prop] = &[Prop::Backdrop, Prop::Stars];
 
 const PLINTH: Vec3 = Vec3::new(0.19, 0.5, 0.19);
 const TUBE: f32 = 1.2;
 
 /// A point that throws light: where it is, and how large a glowing ball it stands for.
 pub type Lamp = (Vec3, f32);
+
+/// Every lamp costs time, so many small flames share a few points of light
+/// that are as bright together.
+pub fn few(all: &[Lamp]) -> Vec<Lamp> {
+    const MOST: usize = 4;
+    if all.len() <= MOST {
+        return all.to_vec();
+    }
+    let stronger = (all.len() as f32 / MOST as f32).sqrt();
+    (0..MOST).map(|i| all[(2 * i + 1) * all.len() / (2 * MOST)]).map(|(p, r)| (p, r * stronger)).collect()
+}
 
 impl Prop {
     pub fn name(self) -> &'static str {

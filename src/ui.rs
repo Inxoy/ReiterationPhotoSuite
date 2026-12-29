@@ -14,7 +14,7 @@ use crate::{
     optics::{Shutter, BODIES, LENSES},
     project::{figure, Attach, Object, Source},
     render::MAX_LAMPS,
-    splat::{props, rig},
+    splat::{props, rig, scans, shapes::{self, Dial}},
 };
 use eframe::egui::{self, CollapsingHeader, ComboBox, DragValue, RichText, ScrollArea, Slider, Ui};
 use glam::Vec3;
@@ -22,6 +22,15 @@ use std::ops::RangeInclusive;
 
 fn slide(ui: &mut Ui, label: &str, value: &mut f32, range: RangeInclusive<f32>) {
     ui.add(Slider::new(value, range).text(label));
+}
+
+fn scan_buttons(ui: &mut Ui, group: &str, id: u64, added: &mut Option<Object>) {
+    for scan in scans::SCANS.iter().filter(|s| s.group == group) {
+        if ui.button(scan.name).clicked() {
+            *added = Some(Object::from_scan(id, scan));
+            ui.close_menu();
+        }
+    }
 }
 
 fn slide_log(ui: &mut Ui, label: &str, value: &mut f32, range: RangeInclusive<f32>) {
@@ -160,6 +169,7 @@ impl App {
     fn object_list(&mut self, ui: &mut Ui) {
         let id = self.project.next_id();
         let mut added = None;
+        let mut church = false;
         ui.menu_button("Add", |ui| {
             if ui.button("Gaussian splat…").clicked() {
                 ui.close_menu();
@@ -191,8 +201,36 @@ impl App {
                 added = Some(o);
                 ui.close_menu();
             }
-            for (title, shelf) in [("Things", props::THINGS), ("Lamps", props::LAMPS), ("Sets and sky", props::SETS)] {
+            ui.menu_button("People", |ui| {
+                for person in scans::PEOPLE {
+                    if ui.button(person.name).clicked() {
+                        added = Some(Object::from_person(id, person));
+                        ui.close_menu();
+                    }
+                }
+            });
+            for (title, shelf) in [("Shapes, any size", shapes::SHAPES), ("Church", shapes::CHURCH)] {
                 ui.menu_button(title, |ui| {
+                    if title == "Church" && ui.button("Whole church").on_hover_text("Nave, organ, windows, altar and pews. Hides the stage.").clicked() {
+                        church = true;
+                        ui.close_menu();
+                    }
+                    for &shape in shelf {
+                        if ui.button(shape.name()).clicked() {
+                            added = Some(Object::from_shape(id, shape));
+                            ui.close_menu();
+                        }
+                    }
+                });
+            }
+            for title in ["Sculptures", "Furniture", "Objects", "Nature"] {
+                ui.menu_button(title, |ui| scan_buttons(ui, title, id, &mut added));
+            }
+            for (title, shelf) in [("Plain things", props::THINGS), ("Lamps", props::LAMPS), ("Sets and sky", props::SETS)] {
+                ui.menu_button(title, |ui| {
+                    if title == "Lamps" {
+                        scan_buttons(ui, title, id, &mut added);
+                    }
                     for &prop in shelf {
                         if ui.button(prop.name()).clicked() {
                             added = Some(Object::from_shelf(id, prop));
@@ -206,6 +244,14 @@ impl App {
                 ui.close_menu();
             }
         });
+        if church {
+            for o in &mut self.project.shot.objects {
+                if o.source == Source::Stage {
+                    o.visible = false;
+                }
+            }
+            self.project.shot.objects.extend(crate::project::church(id));
+        }
         if let Some(o) = added {
             self.selected = Some(o.id);
             self.rigging = false;
@@ -255,6 +301,19 @@ impl App {
                 });
             }
         });
+
+        if let Source::Shape(shape) = &mut o.source {
+            section(ui, "Shape", true, |ui| {
+                for (label, dial) in shape.dials() {
+                    match dial {
+                        Dial::Length(v, range) => slide(ui, label, v, range),
+                        Dial::Count(v, range) => {
+                            ui.add(Slider::new(v, range).text(label));
+                        }
+                    }
+                }
+            });
+        }
 
         section(ui, "Look", false, |ui| {
             if let Source::Light { radius } = &mut o.source {

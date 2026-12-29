@@ -4,7 +4,7 @@ use crate::{
     film::Develop,
     motion::{body::BodyMotion, camera::CameraMove, flow::Flow, path::Path, track::{Figure, Follow}},
     optics::Camera,
-    splat::{props::{Lamp, Prop}, rig},
+    splat::{props::{Lamp, Prop}, rig, scans, shapes::Shape, Cloud},
 };
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,10 @@ pub enum Source {
     Stage,
     Light { radius: f32 },
     Prop(Prop),
+    /// By key, from `splat::scans`.
+    Scan(String),
+    Person(String),
+    Shape(Shape),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -123,11 +127,62 @@ impl Object {
         o
     }
 
+    pub fn from_scan(id: u64, scan: &scans::Scan) -> Self {
+        let mut o = Self::new(id, scan.name, Source::Scan(scan.key.into()));
+        o.placement.scale = scan.scale;
+        o.set_down(&scan.cloud());
+        o.placement.position.y = scan.lift;
+        // Long things show themselves from the side.
+        o.placement.rotation.y = match scan.key {
+            "spinning_wheel" | "projector" => 60.0,
+            "ray" | "shark" | "whale" | "bed" | "cannon" => -40.0,
+            _ => 0.0,
+        };
+        o
+    }
+
+    pub fn from_shape(id: u64, shape: Shape) -> Self {
+        let mut o = Self::new(id, shape.name(), Source::Shape(shape));
+        match shape {
+            // Around the middle of the picture.
+            Shape::Nave { .. } => o.placement.position.z = -3.5,
+            Shape::Floor { .. } => {}
+            Shape::Wall { .. } | Shape::Curtain { .. } | Shape::Organ { .. } | Shape::Arcade { .. } | Shape::Columns { .. } => o.placement.position.z = -2.0,
+            Shape::Bell { .. } => o.placement.position = Vec3::new(0.9, 1.4, -0.6),
+            Shape::NeonRing { .. } => o.placement.position = Vec3::new(0.0, 0.7, -0.8),
+            _ => o.set_down(&shape.cloud()),
+        }
+        if matches!(shape, Shape::Window { .. }) {
+            // Bright enough to glow, not so bright that the picture in it burns out.
+            o.emission = 1.0;
+            o.placement.position.y = 0.4;
+        }
+        o
+    }
+
+    pub fn from_person(id: u64, person: &scans::Person) -> Self {
+        let mut o = Self::new(id, person.name, Source::Person(person.key.into()));
+        let mut body = figure(person.rest(), BodyMotion { arms_down: 0.75, ..BodyMotion::preset("Breathing") });
+        body.follow.springs = true;
+        o.figure = Some(body);
+        o.placement.position.x = -0.9;
+        o
+    }
+
+    /// Beside a figure in the middle of the picture, or behind it when large.
+    fn set_down(&mut self, cloud: &Cloud) {
+        let (lo, hi) = cloud.bounds();
+        let half = (hi - lo) * 0.5 * self.placement.scale;
+        self.placement.position = if half.x > 0.8 { Vec3::new(0.0, 0.0, -1.0 - half.z) } else { Vec3::new(0.55 + half.x, 0.0, 0.2 - half.z) };
+    }
+
     /// The points it can light other objects from, in its own space.
     pub fn lamps(&self) -> Vec<Lamp> {
         match &self.source {
             Source::Light { radius } => vec![(Vec3::ZERO, *radius)],
             Source::Prop(prop) => prop.lamps(),
+            Source::Scan(key) => scans::scan(key).map_or(vec![], |s| s.lamps()),
+            Source::Shape(shape) => shape.lamps(),
             _ => vec![],
         }
     }
@@ -209,6 +264,27 @@ pub struct Project {
     pub picture_samples: u32,
 }
 
+/// A whole church around the middle of the picture, with an organ at its end.
+pub fn church(first_id: u64) -> Vec<Object> {
+    let parts = [
+        (Shape::Nave { bays: 5, width: 6.0, height: 7.5, bay: 3.0 }, Vec3::new(0.0, 0.0, -3.5), 0.0),
+        (Shape::Organ { pipes: 41, towers: 3, width: 3.6, height: 5.4 }, Vec3::new(0.0, 0.3, -9.6), 0.0),
+        (Shape::Window { width: 0.8, height: 3.4, panes: 6 }, Vec3::new(-2.4, 1.5, -10.8), 0.0),
+        (Shape::Window { width: 0.8, height: 3.4, panes: 6 }, Vec3::new(2.4, 1.5, -10.8), 0.0),
+        (Shape::Altar { width: 1.7, candles: 6 }, Vec3::new(0.0, 0.0, -6.2), 0.0),
+        (Shape::Pews { rows: 5, length: 1.9, spacing: 0.95 }, Vec3::new(-1.75, 0.0, -1.0), 0.0),
+        (Shape::Pews { rows: 5, length: 1.9, spacing: 0.95 }, Vec3::new(1.75, 0.0, -1.0), 0.0),
+    ];
+    let mut out = Vec::new();
+    for (i, (shape, position, turn)) in parts.into_iter().enumerate() {
+        let mut o = Object::from_shape(first_id + i as u64, shape);
+        o.placement.position = position;
+        o.placement.rotation.y = turn;
+        out.push(o);
+    }
+    out
+}
+
 pub fn figure(rest: rig::Rest, motion: BodyMotion) -> Figure {
     Figure { rest, motion, clip: None, follow: Follow::default() }
 }
@@ -249,5 +325,19 @@ mod tests {
             o.as_object_mut().unwrap().remove("shadows").unwrap();
         }
         assert_eq!(serde_json::from_value::<Project>(old).unwrap(), Project::default());
+    }
+
+    #[test]
+    fn built_in_objects_survive_saving() {
+        let mut p = Project::default();
+        p.shot.objects.extend(church(10));
+        p.shot.objects.push(Object::from_scan(90, &scans::SCANS[0]));
+        p.shot.objects.push(Object::from_person(91, &scans::PEOPLE[0]));
+        let text = serde_json::to_string(&p).unwrap();
+        assert_eq!(serde_json::from_str::<Project>(&text).unwrap(), p);
+        let mut ids: Vec<_> = p.shot.objects.iter().map(|o| o.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), p.shot.objects.len());
     }
 }
