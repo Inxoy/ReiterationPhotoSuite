@@ -86,6 +86,8 @@ Lamps cast shadows, softer the larger the lamp is. *Cast shadows* turns this off
 
 Right-drag looks, middle-drag slides, WASD and QE move (Shift is faster), the wheel dollies, a click focuses. *Moment* freezes one instant for composing. *Exposure* shows the whole thing building up. *Picture and speed* sets how much of the graphics card is used.
 
+All drawing, lighting, shadows, posing, water, smoke and developing run on the graphics card. The processor loads models, prepares movements, and works out falling and breaking objects and what stands in the way of water. In heavy scenes, shadows cost the most: turning off *Cast shadows* on a lamp helps more than anything else.
+
 ## Known limits
 
 - 3D models are drawn matt: metalness, roughness and the animations in a file are ignored. Glowing parts of a file shine but do not light other objects.

@@ -107,7 +107,7 @@ File & Task \\
 
 A \code{Project} holds a \code{Shot} (objects, camera, camera move, light and the scene time at which the shutter opens) and the \code{Develop} settings, saved together as JSON. \code{Engine::sync} compares the shot with what is on the graphics card. It loads files on a background thread, binds skeletons and bakes movement only where something changed. \code{Engine::expose} then adds instants to a \code{Film}, at most 32 per submission.
 
-The live view restarts whenever the shot differs from the one being exposed. By default it is 1100~pixels on the long side, adds 4~instants per screen refresh and stops at 256. A final picture defaults to 3000~pixels and 512~instants. Both totals are rounded up to a multiple of four, which section~\ref{sec:flash} needs. The final picture is written as a 16-bit PNG with the sRGB curve.
+The live view restarts whenever the shot differs from the one being exposed. By default it is 1100~pixels on the long side, stops at 256 instants. How many are added per screen refresh follows the graphics card, both here and for the final picture: half as many again whenever the last ones were finished in time, fewer when it falls behind, and never more than \ui{most instants per refresh}. A final picture defaults to 3000~pixels and 512~instants. Both totals are rounded up to a multiple of four, which section~\ref{sec:flash} needs. The final picture is written as a 16-bit PNG with the sRGB curve.
 
 Lengths in the world are metres, on the film millimetres. The world has $y$ up, and a camera at rest looks along $-z$.
 
@@ -318,7 +318,9 @@ A surface would shadow itself through rounding and through the thickness of its 
 \label{fig:shadow}
 \end{figure}
 
-Every lamp has to draw the whole scene again, so the cost grows with lamps times splats. Table~\ref{tab:speed} gives measurements.
+Every lamp has to draw the whole scene again, so the cost grows with lamps times splats. Two things keep it down. The triangles of a model are sorted so that neighbours follow each other, and cut into at most about 400 clumps. The processor knows a ball around each clump and has it drawn only on the sides of the cube where it can be seen. Models that bend are drawn whole. And while nothing in the scene moves, four instants in a row share their shadows and the places of their lamps; only the camera may move.
+
+At 1100~pixels, one instant of photograph 3 (a church with two lit windows and an altar with six candles) went from 30 to 9~milliseconds this way, and one of photograph 46 from 5.0 to 0.6. \code{cargo test --release speed -- -{}-ignored -{}-nocapture} measures this for a choice of photographs. Table~\ref{tab:speed} gives older measurements, made before these two steps.
 
 \begin{table}[ht]
 \centering
@@ -459,7 +461,7 @@ A particle takes on the speed $\vect{u}$ of the air around it with drag $k$, and
 \end{equation}
 Water has a large $w$ and little drag. Smoke has a small negative $w$, so it rises, and strong drag, so the eddies carry it. Each step solves this exactly for constant $\vect{u}$. The eddies are Arnold--Beltrami--Childress fields: one for water, and three of different sizes for smoke and fire. Smoke also comes out in puffs, which the eddies draw out into wisps. Rivers stay at their height, show waves, and close again behind an obstacle.
 
-\ui{Solid ground} and all objects marked \ui{in the way of others} stop a fluid. Their surfaces are entered in a grid of at most about 300\,000 cells that stores the distance to the nearest surface, for the middle of the exposure. A particle that comes too close is moved out along the slope of that distance and loses speed by \ui{bounce} and \ui{friction}.
+\ui{Solid ground} and all objects marked \ui{in the way of others} stop a fluid. Their surfaces are entered in a grid of at most about 300\,000 cells that stores the distance to the nearest surface, for the middle of the exposure. The processor works it out again whenever something is moved, which takes 20 to 30~milliseconds. A particle that comes too close is moved out along the slope of that distance and loses speed by \ui{bounce} and \ui{friction}.
 
 An opening can follow a path or be held by a hand. Its positions are written down from one particle life before the shutter opens, so that a trail is already there. Larger fires are lamps as well.
 
@@ -523,7 +525,7 @@ Grain is added to the density of the negative, so it shows most in the middle to
 % ---------------------------------------------------------------------
 \section{Tests}
 
-\code{cargo test -j 2} runs 43 tests in about four seconds once compiled.
+\code{cargo test -j 2} runs 44 tests in about four seconds once compiled.
 
 \begin{center}
 \begin{tabularx}{\linewidth}{@{}lL@{}}
@@ -535,7 +537,7 @@ Exposure & Every time slice is used once; the sunny-16 rule; reciprocity \\
 Movement & Standing feet do not slide; springs settle; orbits keep their subject; BVH reading and joint names \\
 Splats & PLY reading; skin weights add up to one; every built-in object can be made; shapes work at both ends of every slider and face outwards; people fit their skeletons \\
 Models & glTF, OBJ and STL reading; every mesh is as large as its splats, stands in the same place and glows where they do; room light, a lamp with shadows and flash make both equally bright \\
-Light & Lamps light other objects, fade with distance and go out; a plinth throws a shadow; an empty floor does not shadow itself \\
+Light & Lamps light other objects, fade with distance and go out; a plinth throws a shadow; an empty floor does not shadow itself; no clump of triangles is left out on a side where it can be seen \\
 Fluids & Every kind can be seen in a picture; the distance grid; the positions of a moving opening are remembered \\
 Physics & Things fall, rest on the ground and break; cut pieces cover the whole surface; a whole row of dominoes falls; nothing is simulated twice \\
 Projects & Files saved before lamps, fluids and physics existed still open; built-in objects survive saving \\
@@ -569,7 +571,7 @@ The second series shows the set at the same moments through another camera. Hidd
   \item Automatic skinning goes by distance. Arms held against the body pull on the torso, and long narrow coats, such as that of the built-in cook, can tear when the legs move apart.
   \item View-dependent colour, compressed PLY files and per-frame (4D) captures are not supported.
   \item Film stocks and lenses approximate types. They are not measurements of real products.
-  \item So far the program has only been run on Windows~11 with one AMD graphics card, using Vulkan.
+  \item So far the program has only been run on Windows~11 with one AMD graphics card, using Vulkan. While a window is open, a thread of that card's driver keeps one processor core busy, even when the program itself is asleep. It does the same with DirectX~12.
 \end{itemize}
 
 \begin{figure}[p]
