@@ -1,4 +1,5 @@
-"""Turns a textured glTF model into a small .spz gaussian splat for assets/.
+"""Turns a textured glTF model into a small .spz gaussian splat for assets/,
+or into a .mesh of triangles if that is what the output is called.
 
     python mesh_to_splat.py model.gltf out.spz [splats] [--only NAMES] [--skip NAMES] [--dull MATERIALS]
 
@@ -31,7 +32,7 @@ def turn(q):
                      [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
 
 
-def triangles(path, only="", skip="$^", dull="$^"):
+def triangles(path, only="", skip="$^", dull="$^", crevices=False):
     """Yields positions, normals, uvs (n, 3, k), colour, cut-out and normal map of each part."""
     g = json.loads(path.read_text("utf8"))
     blobs = [(path.parent / b["uri"]).read_bytes() for b in g["buffers"]]
@@ -86,6 +87,14 @@ def triangles(path, only="", skip="$^", dull="$^"):
                         cut = image(beside, "L")
             else:
                 base = np.full((1, 1, 3), look.get("baseColorFactor", [0.5])[0] ** (1 / 2.2), np.float32)
+            if crevices and "_arm_" in str(file(look.get("metallicRoughnessTexture", look["baseColorTexture"]))):
+                # Its red channel holds how open the surface is.
+                shape = base.shape[1::-1]
+                dark = Image.open(file(look["metallicRoughnessTexture"])).convert("RGB").getchannel(0).resize(shape)
+                dark = np.asarray(dark, np.float32)[:, :, None] / 255
+                # Some files leave it empty.
+                if dark.mean() > 0.05:
+                    base = base * (0.25 + 0.75 * dark) ** (1 / 2.2)
             bumps = image(file(material["normalTexture"])) if "normalTexture" in material else None
             yield pos, nor, uv, base, cut, bumps
 
@@ -138,7 +147,7 @@ def pack(target, p, n, c, size, alpha):
 
 
 def convert(source, target, count, **parts_to_use):
-    write(list(triangles(source, **parts_to_use)), target, count)
+    write(list(triangles(source, crevices=target.suffix == ".mesh", **parts_to_use)), target, count)
 
 
 def write(parts, target, count, detail=None):
@@ -176,6 +185,10 @@ def write(parts, target, count, detail=None):
     p, n, c, size = np.concatenate(P), np.concatenate(N), np.concatenate(C), np.concatenate(S)
     lo, hi = p.min(0), p.max(0)
     moved = -np.array([(lo[0] + hi[0]) / 2, lo[1], (lo[2] + hi[2]) / 2])
+    if target.suffix == ".mesh":
+        from pack_mesh import pack_mesh
+        pack_mesh(target, [dict(zip(("pos", "nor", "uv", "base", "cut", "bumps"), (part[0] + moved, *part[1:]))) for part in parts])
+        return moved
     p = p + moved
     c = np.clip(c, 0.02, 1) * (0.25 + 0.75 * openness(p, n, rng)[:, None]) ** (1 / 2.2)
     pack(target, p, n, c, size, np.full(len(p), 242))

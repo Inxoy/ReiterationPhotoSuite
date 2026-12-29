@@ -109,13 +109,16 @@ def main(source, target, count):
         cut = np.asarray(color.getchannel("A"), np.float32) / 255 if "opacity" in name.lower() and "A" in color.getbands() else None
         bumps = find("normal")
         bumps = np.asarray(Image.open(bumps).convert("RGB"), np.float32) / 255 if bumps else None
-        for near in [False, True]:
-            use = (skin == i) & ((pos[:, :, 1].mean(1) > neck[1]) == near)
+        # Only splats need the head apart.
+        for near in [None] if target.suffix == ".mesh" else [False, True]:
+            use = (skin == i) & (near is None or (pos[:, :, 1].mean(1) > neck[1]) == near)
             if use.any():
                 parts.append((pos[use], nor[use], uv[use], base, cut, bumps))
                 detail.append(5.0 if near else 1.0)
     moved = write(parts, target, count, detail)
 
+    if target.suffix == ".mesh":
+        return
     joints = [None if j is None else where[f"Bip01 {j}"][:3, 3] / 100 for j in JOINTS]
     joints[17] = np.array([head[0], pos[:, :, 1].max() - 0.01, head[2]])
     target.with_suffix(".joints").write_text("".join("%.4f %.4f %.4f\n" % tuple(j + moved) for j in joints), newline="\n")

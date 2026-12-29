@@ -1,4 +1,5 @@
-"""Turns a room, as a plain OBJ in metres with z up, into a .spz for assets/rooms/.
+"""Turns a room, as a plain OBJ in metres with z up, into a .spz for assets/rooms/,
+or into a .mesh of triangles if that is what the output is called.
 
     python room_to_splat.py room.obj out.spz splats across along [--start METRES] [--outside] [--ground]
 
@@ -115,6 +116,91 @@ def march(solid, at, way, reach):
     return free
 
 
+def stones(side=1024, across=3.6, up=4.0):
+    """A tile of coursed stone, as brightness and as relief."""
+    rng = np.random.default_rng(3)
+    y, x = np.mgrid[0:side, 0:side] / side
+    y, x = y * up / 0.5, x * across / 0.9
+    row = np.floor(y).astype(int)
+    x = x + (row % 2) * 0.5
+    column = np.floor(x).astype(int) % 4
+    edge = np.minimum(np.minimum(x % 1, 1 - x % 1) * 0.9, np.minimum(y % 1, 1 - y % 1) * 0.5)
+    rough = sum(ndimage.zoom(rng.normal(size=(k, k)), side / k, order=1, mode="grid-wrap", grid_mode=True) * w for k, w in ((8, .3), (32, .3), (128, .25), (512, .15)))
+    height = np.clip(edge / 0.02, 0, 1) + rough * 0.12
+    dy, dx = np.gradient(height)
+    bumps = unit(np.stack([-dx * 5, dy * 5, np.ones_like(dx)], 2)) * 0.5 + 0.5
+    tone = (0.93 + 0.07 * rng.random((8, 4))[row % 8, column] + rough * 0.035) * (0.72 + 0.28 * np.clip(edge / 0.012, 0, 1))
+    return np.repeat(np.clip(tone, 0, 1)[:, :, None], 3, 2), bumps
+
+
+def smooth(t, n, area):
+    """Corner normals: faces that meet at a small angle blend."""
+    _, place = np.unique(np.round(t.reshape(-1, 3), 3), axis=0, return_inverse=True)
+    place = place.ravel()
+    order = np.argsort(place, kind="stable")
+    face = np.repeat(np.arange(len(t)), 3)
+    start = np.searchsorted(place[order], place)
+    size = np.bincount(place)[place]
+    out = np.zeros((len(place), 3))
+    for k in range(min(size.max(), 40)):
+        has = k < size
+        other = face[order[np.minimum(start + k, len(order) - 1)]]
+        close = has & ((n[other] * n[face]).sum(1) > 0.8)
+        out[close] += n[other[close]] * area[other[close], None]
+    return unit(out).reshape(-1, 3, 3)
+
+
+def write_mesh(target, t, stuff, normal, area, floor, openness, choose, turn, finest):
+    from pack_mesh import pack_mesh
+    stuff, closed = stuff.copy(), np.arange(len(t))
+    # Small enough for corners to be darker than the middle of a wall.
+    while True:
+        long = np.stack([np.linalg.norm(t[:, (i + 1) % 3] - t[:, i], axis=1) for i in range(3)], 1)
+        cut = long.max(1) > finest
+        if not cut.any():
+            break
+        side = long[cut].argmax(1)
+        k = np.arange(len(side))
+        a, b, c = t[cut][k, side], t[cut][k, (side + 1) % 3], t[cut][k, (side + 2) % 3]
+        m = (a + b) / 2
+        t = np.concatenate([t[~cut], np.stack([a, m, c], 1), np.stack([m, b, c], 1)])
+        closed = np.concatenate([closed[~cut], closed[cut], closed[cut]])
+    n, keep = choose(closed, t.mean(1))
+    for k in range(3):
+        # Also keep what is only seen at a corner.
+        more, seen = choose(closed, t[:, k] * 0.9 + t.mean(1) * 0.1)
+        n[seen & ~keep] = more[seen & ~keep]
+        keep |= seen
+    t, n, stuff = t[keep], n[keep], stuff[closed[keep]]
+    size = np.linalg.norm(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]), axis=1)
+    inner = t * 0.85 + t.mean(1, keepdims=True) * 0.15
+    free = openness(inner.reshape(-1, 3), np.repeat(n, 3, 0))
+    # One value for all corners at a place that face the same way.
+    key = np.concatenate([np.round(t.reshape(-1, 3), 3), np.round(np.repeat(n, 3, 0), 1)], 1)
+    _, which = np.unique(key, axis=0, return_inverse=True)
+    which = which.ravel()
+    free = (np.bincount(which, free) / np.bincount(which))[which].reshape(-1, 3)
+    colour = np.array([COLOURS[x] for x in stuff])[:, None, :] * (0.3 + 0.7 * free[:, :, None]) ** (1 / 2.2)
+    lit = np.char.startswith(stuff.astype(str), "glas") | (stuff == "schirm")
+    colour[lit] = np.array([COLOURS[x] for x in stuff[lit]]).reshape(-1, 1, 3)
+    colour = np.concatenate([colour, np.repeat(lit[:, None, None], 3, 1)], 2)
+    corner = smooth(t, n, size)
+    flat = np.abs(n[:, 2]) > 0.7
+    along = np.where((np.abs(n[:, 0]) > np.abs(n[:, 1]))[:, None], t[:, :, 1], t[:, :, 0])
+    uv = np.stack([np.where(flat[:, None], t[:, :, 0], along) / 3.6, -np.where(flat[:, None], t[:, :, 1], t[:, :, 2]) / 4.0], 2)
+    stone = np.isin(stuff, MASONRY)
+    base, bumps = stones()
+    # Seen the right way round, in case only one side of a triangle would be drawn.
+    wrong = (np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]) * n).sum(1) < 0
+    for a in (t, corner, uv, colour):
+        a[wrong] = a[wrong][:, ::-1]
+    place = turn((t - floor).reshape(-1, 3)).reshape(-1, 3, 3)
+    corner = turn(corner.reshape(-1, 3)).reshape(-1, 3, 3)
+    parts = [dict(pos=place[stone], nor=corner[stone], uv=uv[stone], colour=colour[stone], base=base, bumps=bumps),
+             dict(pos=place[~stone], nor=corner[~stone], colour=colour[~stone])]
+    pack_mesh(target, [p for p in parts if len(p["pos"])], most=10**9)
+
+
 def convert(source, target, count, across, along, start=0.0, outside=False, ground=False):
     rng = np.random.default_rng(1)
     t, stuff, closed, edge = read(source)
@@ -183,6 +269,18 @@ def convert(source, target, count, across, along, start=0.0, outside=False, grou
         n[flip] *= -1
         return n, np.where(sheet, front | back, front)
 
+    turn = lambda v: np.stack([v[:, 0], v[:, 2], -v[:, 1]], 1)
+    floor = np.array([eye[0], eye[1], lo[2]])
+
+    # Corners within a few metres are darker. Starting well off the surface
+    # and never at the same height keeps the grid out of sight.
+    def openness(p, n):
+        at = (p + n * cell * rng.uniform(2.2, 3.2, (len(p), 1)) - lo) / cell + 2
+        return np.mean([march(solid, at, unit(unit(rng.normal(size=p.shape)) + n), max(int(2.5 / cell), 6)) for _ in range(24)], 0)
+
+    if target.suffix == ".mesh":
+        return write_mesh(target, t, stuff, normal, area, floor, openness, choose, turn, 1.2 if (hi - lo).max() > 60 else 0.7)
+
     # Small parts, such as mouldings, get finer splats than the large flat ones.
     size = np.sqrt(area)
     dense = np.clip((np.median(size[area > 0]) * 3 + 0.5) / (size + 0.05), 0.6, 6.0)
@@ -205,16 +303,9 @@ def convert(source, target, count, across, along, start=0.0, outside=False, grou
     column = np.floor(np.where(flat, p[:, 0], along_wall) / 0.9 + (row % 2) * 0.5)
     own = np.abs(np.sin(row * 12.9898 + column * 78.233) * 43758.5453) % 1
     c = np.where(stone[:, None], c * (0.94 + 0.08 * own[:, None]), c)
-    # Corners within a few metres are darker.
-    reach = max(int(2.5 / cell), 6)
-    # Starting well off the surface and never at the same height keeps the grid out of sight.
-    at = (p + n * cell * rng.uniform(2.2, 3.2, (len(p), 1)) - lo) / cell + 2
-    free = np.mean([march(solid, at, unit(unit(rng.normal(size=p.shape)) + n), reach) for _ in range(24)], 0)
-    c = np.where(lit[:, None], c, c * (0.3 + 0.7 * free[:, None]) ** (1 / 2.2))
+    c = np.where(lit[:, None], c, c * (0.3 + 0.7 * openness(p, n)[:, None]) ** (1 / 2.2))
     c = np.clip(c * rng.uniform(0.97, 1.03, (len(c), 1)), 0.02, 1)
 
-    turn = lambda v: np.stack([v[:, 0], v[:, 2], -v[:, 1]], 1)
-    floor = np.array([eye[0], eye[1], lo[2]])
     for word in ("glas", "schirm"):
         mine = np.char.startswith(name.astype(str), word)
         if mine.any():
