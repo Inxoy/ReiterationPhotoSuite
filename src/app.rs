@@ -166,7 +166,7 @@ impl App {
     fn overlay_time(&self) -> f32 {
         match self.view {
             View::Moment(k) => k * self.project.shot.camera.window(),
-            View::Exposure => 0.0,
+            View::Exposure | View::InOrder => 0.0,
         }
     }
 

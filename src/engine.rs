@@ -42,6 +42,9 @@ pub enum View {
     /// One frozen moment, 0..1 through the exposure.
     Moment(f32),
     Exposure,
+    /// The same exposure from its start to its end, to film how it fills up.
+    #[cfg_attr(not(test), allow(dead_code))]
+    InOrder,
 }
 
 pub struct Engine {
@@ -298,8 +301,9 @@ impl Engine {
             let t = match view {
                 View::Moment(k) => k * window,
                 View::Exposure => flash.time(pulse, cam.shutter, travel),
+                View::InOrder => flash.time(pulse * flash.pulses.max(1) / flash_total.max(1), cam.shutter, travel),
             };
-            let pulses = if matches!(view, View::Exposure) { flash.pulses.max(1) } else { 1 };
+            let pulses = if matches!(view, View::Moment(_)) { 1 } else { flash.pulses.max(1) };
             let energy = flash.guide_number.powi(2) / (shot.light.scene_ev.exp2() * cam.shutter);
             (t, t, total as f32 / flash_total.max(1) as f32 * pulses as f32 * energy)
         } else {
@@ -308,10 +312,10 @@ impl Engine {
             let gain = total as f32 / strata as f32;
             match view {
                 View::Moment(k) => (k * window, k * window, gain),
-                View::Exposure => {
+                View::Exposure | View::InOrder => {
                     // Every slice of time is visited exactly once, in an order
                     // that covers the whole exposure from the first few.
-                    let slice = scrambled(nth, strata);
+                    let slice = if view == View::InOrder { nth.min(strata - 1) } else { scrambled(nth, strata) };
                     let width = window / strata as f32;
                     (slice as f32 * width, (slice + 1) as f32 * width, gain * window / cam.shutter)
                 }

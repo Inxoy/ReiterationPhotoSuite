@@ -4,3 +4,4 @@
 # Technical document: the PDF and LaTeX's working files are built from main.tex
 /docs/technical/main.*
 !/docs/technical/main.tex
+/videos

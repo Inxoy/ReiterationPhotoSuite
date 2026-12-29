@@ -5,6 +5,8 @@ mod engine;
 #[cfg(test)]
 mod experiments;
 mod film;
+#[cfg(test)]
+mod making;
 mod motion;
 mod nature;
 mod optics;
