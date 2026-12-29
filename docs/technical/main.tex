@@ -546,6 +546,14 @@ Projects & Files saved before lamps, fluids and physics existed still open; buil
 The tests of light and brightness render real pictures and are skipped on machines without a graphics card. \code{cargo test previews -- --ignored} writes a picture of every built-in object to \file{target/previews}, and \code{cargo test compare} with the same options puts splats and triangles side by side; the figures here come from them. \code{cargo test photos} takes the 56 photographs in \file{docs/photos} again, each with its project file. It measures every finished exposure and sets the scene brightness so that a chosen share of the print stays below a chosen tone. The setups are in \file{src/photos.rs} and \file{src/experiments.rs}. The control panels, file dialogs and the look of a picture have no automatic test.
 
 % ---------------------------------------------------------------------
+\subsection{Videos of how a photograph is taken}
+
+\file{src/making.rs} renders two series of frames for a photograph. The first is its film while the shutter is open. A normal exposure visits the slices of time in scrambled order; \code{View::InOrder} visits them from first to last, and every frame is printed as if all $N$ instants had arrived. Since film adds light, frame $m$ of $M$ is then exactly what has been collected after the share $m/M$ of the exposure: dark at first, and equal to the finished photograph at the end.
+
+The second series shows the set at the same moments through another camera. Hidden lamps become visible (with a smaller radius $r'$ and $2\log_2(r/r')$ stops more, which leaves their light unchanged), and the camera is drawn on a tripod in the pose that \code{CameraMove} gives for that time. Things that stand still are posed only at the first instant of an exposure, so the two series are rendered one after the other and never in turns.
+
+\file{tools/montage.py} puts both on a page of $1080\times1920$ pixels, synthesises the sound and encodes the video with ffmpeg.
+
 \section{Known limits}
 
 \begin{itemize}

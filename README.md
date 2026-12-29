@@ -24,6 +24,8 @@ Needs [Rust](https://rustup.rs) 1.86 or newer and, on Windows, the Visual Studio
 
 `cargo test -j 2` checks the maths and the lighting without opening a window. `cargo test previews -- --ignored` puts a picture of every built-in object in `target/previews`, and `cargo test compare -- --ignored` compares their splat and model versions.
 
+`cargo test --release making_ -- --ignored` films how the experimental photos are taken, with the camera on its tripod and the film filling with light, and `python tools/montage.py` cuts that into upright videos with sound in `videos`. This needs Python with Pillow and NumPy, and ffmpeg. `ONLY=41,42` films just those photos.
+
 ## How a picture is made
 
 A picture is the sum of many instants (512 by default). Each has its own moment within the exposure, its own point on the lens aperture and its own position within a pixel. Motion blur, depth of field, bokeh shape, vignetting and light trails all come out of that one sum.
