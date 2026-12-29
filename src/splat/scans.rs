@@ -3,10 +3,11 @@
 
 use super::{
     load,
+    mesh::{Mesh, Model},
     procedural::{glow, Rng},
     props::{few, Lamp},
     rig::{Rest, JOINTS},
-    Cloud,
+    Cloud, Splat,
 };
 use glam::Vec3;
 
@@ -22,6 +23,7 @@ pub struct Scan {
     /// Flames and bulbs: where, and the radius of the ball that glows.
     pub flames: &'static [[f32; 4]],
     bytes: &'static [u8],
+    mesh: &'static [u8],
 }
 
 macro_rules! scan {
@@ -29,7 +31,7 @@ macro_rules! scan {
         scan!($group, $key, $name, $scale, 0.0, [])
     };
     ($group:literal, $key:literal, $name:literal, $scale:literal, $lift:literal, $flames:expr) => {
-        Scan { key: $key, name: $name, group: $group, scale: $scale, lift: $lift, flames: &$flames, bytes: include_bytes!(concat!("../../assets/", $key, ".spz")) }
+        Scan { key: $key, name: $name, group: $group, scale: $scale, lift: $lift, flames: &$flames, bytes: include_bytes!(concat!("../../assets/", $key, ".spz")), mesh: include_bytes!(concat!("../../assets/", $key, ".mesh")) }
     };
 }
 
@@ -110,6 +112,7 @@ pub struct Person {
     pub key: &'static str,
     pub name: &'static str,
     bytes: &'static [u8],
+    mesh: &'static [u8],
     joints: &'static str,
 }
 
@@ -119,6 +122,7 @@ macro_rules! person {
             key: $key,
             name: $name,
             bytes: include_bytes!(concat!("../../assets/people/", $key, ".spz")),
+            mesh: include_bytes!(concat!("../../assets/people/", $key, ".mesh")),
             joints: include_str!(concat!("../../assets/people/", $key, ".joints")),
         }
     };
@@ -167,13 +171,25 @@ impl Scan {
             }
             return Cloud { splats };
         }
-        let mut rng = Rng::new(900);
+        splats.extend(self.flames());
+        Cloud { splats }
+    }
+
+    pub fn model(&self) -> Model {
+        // Light reaches ceilings too in a closed room.
+        let mesh = Some(Mesh::built_in(self.mesh, if self.is_room() { 0.5 } else { 0.0 }));
+        // The lamps in rooms are part of the model.
+        Model { splats: Cloud { splats: if self.is_room() { vec![] } else { self.flames() } }, mesh }
+    }
+
+    fn flames(&self) -> Vec<Splat> {
+        let (mut splats, mut rng) = (Vec::new(), Rng::new(900));
         for &[x, y, z, r] in self.flames {
             // Small ones are flames, larger ones bulbs.
             let shape = if r < 0.016 { Vec3::new(0.0055, 0.016, 0.0055) } else { Vec3::splat(r * 0.8) };
             glow(&mut splats, &mut rng, Vec3::new(x, y, z), shape, 200);
         }
-        Cloud { splats }
+        splats
     }
 
     pub fn lamps(&self) -> Vec<Lamp> {
@@ -185,6 +201,10 @@ impl Scan {
 impl Person {
     pub fn cloud(&self) -> Cloud {
         Cloud { splats: load::built_in(self.bytes) }
+    }
+
+    pub fn model(&self) -> Model {
+        Mesh::built_in(self.mesh, 0.0).into()
     }
 
     /// The skeleton the figure was made with.

@@ -39,6 +39,8 @@ pub struct App {
     pub selected: Option<u64>,
     /// Editing the skeleton of the selected figure.
     pub rigging: bool,
+    /// Add built-in things as triangles.
+    pub add_meshes: bool,
     pub status: String,
     gpu: egui_wgpu::RenderState,
     film: Option<Film>,
@@ -65,6 +67,7 @@ impl App {
             playing: false,
             selected: Some(2),
             rigging: false,
+            add_meshes: false,
             status: "Right-drag to look, WASD and QE to move, click to focus.".into(),
             gpu,
             film: None,

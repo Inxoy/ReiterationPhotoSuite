@@ -5,11 +5,13 @@
 //! footstool.
 
 use super::{
+    mesh::{Mesh, Model},
     procedural::{disc, glow, studio_light, Rng},
     props::{few, Lamp},
+    sheets::{At, Baker, Cover},
     Cloud, Splat, GLOWS,
 };
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use std::{
     f32::consts::{PI, TAU},
@@ -216,10 +218,20 @@ impl Shape {
         }
     }
 
+    pub fn has_mesh(&self) -> bool {
+        !matches!(self, Shape::NeonRing { .. })
+    }
+
+    pub fn model(&self) -> Model {
+        let shape = self.sound();
+        let (mesh, splats) = Maker::bake(&|m| shape.build(m));
+        Model { splats: Cloud { splats }, mesh: Some(mesh).filter(|m| !m.indices.is_empty()) }
+    }
+
     pub fn cloud(&self) -> Cloud {
         let shape = self.sound();
         // Measure first, then choose discs just small enough for the budget.
-        let mut m = Maker { rng: Rng::new(500), out: Vec::new(), step: 0.0, area: 0.0 };
+        let mut m = Maker::default();
         shape.build(&mut m);
         m.step = (m.area * COVER / BUDGET).sqrt().max(0.006);
         m.rng = Rng::new(500);
@@ -288,21 +300,62 @@ const BUDGET: f32 = 260_000.0;
 /// Discs per step squared, enough to leave no holes.
 const COVER: f32 = 1.35;
 
-struct Maker {
+pub(super) struct Maker {
     out: Vec<Splat>,
     rng: Rng,
     /// Distance between discs. Zero while only measuring.
     step: f32,
     area: f32,
+    alpha: f32,
+    /// What is made next gives light itself.
+    pub glows: bool,
+    /// Makes triangles instead of discs.
+    sheets: Option<Baker>,
 }
 
-type Paint<'a> = &'a dyn Fn(Vec3) -> Vec3;
+impl Default for Maker {
+    fn default() -> Self {
+        Self { out: Vec::new(), rng: Rng::new(500), step: 0.0, area: 0.0, alpha: 1.0, glows: false, sheets: None }
+    }
+}
+
+pub(super) type Paint<'a> = &'a (dyn Fn(Vec3) -> Vec3 + Sync);
+
+/// A mesh from sheets alone.
+pub(super) fn bake(build: impl Fn(&mut Maker)) -> Mesh {
+    Maker::bake(&build).0
+}
 
 impl Maker {
+    /// The triangles, and splats for the flames.
+    fn bake(build: &dyn Fn(&mut Maker)) -> (Mesh, Vec<Splat>) {
+        let mut m = Maker::default();
+        build(&mut m);
+        let mut m = Maker { step: 0.02, sheets: Some(Baker::new(m.area)), ..Maker::default() };
+        build(&mut m);
+        (m.sheets.unwrap().finish(), m.out)
+    }
+
+    /// How many corners there are so far.
+    pub fn corners(&self) -> usize {
+        self.sheets.as_ref().map_or(0, |s| s.corners.len())
+    }
+
+    /// Hang everything made since on a bone. Gets the place in the sheet, and
+    /// gives the bone and how loose it is.
+    pub fn bend(&mut self, first: usize, to: impl Fn(Vec3, Vec2) -> (u8, f32)) {
+        if let Some(sheets) = &mut self.sheets {
+            sheets.bend(first, to);
+        }
+    }
+
     /// Scatters discs over a curved sheet given as a function of two numbers
     /// in 0..1. It faces along (change with u) x (change with v). Paint gets
     /// the place and the direction, and can leave holes.
-    fn fine(&mut self, across: usize, up: usize, at: &dyn Fn(f32, f32) -> Vec3, paint: &dyn Fn(Vec3, Vec3) -> Option<Vec3>) {
+    pub fn fine(&mut self, across: usize, up: usize, at: At, paint: Cover) {
+        if let Some(sheets) = &mut self.sheets {
+            return sheets.sheet(across, up, at, paint, self.alpha, self.glows);
+        }
         let (du, dv) = (1.0 / across as f32, 1.0 / up as f32);
         for i in 0..across {
             for j in 0..up {
@@ -324,8 +377,13 @@ impl Maker {
                     let normal = (at(s + du * e, t) - at(s - du * e, t)).cross(at(s, t + dv * e) - at(s, t - dv * e)).normalize_or(along.cross(over).normalize_or(Vec3::Y));
                     let p = at(s, t);
                     if let Some(color) = paint(p, normal) {
+                        if self.glows {
+                            self.out.push(Splat { color, shade: GLOWS, ..disc(p, normal, self.step * 0.8, color, 1.0) });
+                            continue;
+                        }
                         let color = color * self.rng.range(0.92, 1.08);
-                        self.out.push(disc(p, normal, self.step * 0.8, color, studio_light(normal).max(0.12)));
+                        let s = disc(p, normal, self.step * 0.8, color, studio_light(normal).max(0.12));
+                        self.out.push(Splat { alpha: s.alpha.min(self.alpha), ..s });
                     }
                 }
             }
@@ -333,11 +391,11 @@ impl Maker {
     }
 
     /// A flat piece from a corner along two edges.
-    fn flat(&mut self, corner: Vec3, a: Vec3, b: Vec3, paint: &dyn Fn(Vec3) -> Option<Vec3>) {
+    pub fn flat(&mut self, corner: Vec3, a: Vec3, b: Vec3, paint: &(dyn Fn(Vec3) -> Option<Vec3> + Sync)) {
         self.fine(6, 6, &|u, v| corner + a * u + b * v, &|p, _| paint(p));
     }
 
-    fn block(&mut self, centre: Vec3, half: Vec3, paint: Paint) {
+    pub fn block(&mut self, centre: Vec3, half: Vec3, paint: Paint) {
         let (x, y, z) = (Vec3::X * half.x * 2.0, Vec3::Y * half.y * 2.0, Vec3::Z * half.z * 2.0);
         let (lo, hi) = (centre - half, centre + half);
         for (corner, a, b) in [(lo + z, x, y), (hi - y, -z, y), (hi - y - z, -x, y), (lo, z, y), (lo + y + z, x, -z), (lo, x, z)] {
@@ -347,7 +405,7 @@ impl Maker {
 
     /// Something turned on a lathe: height and radius along the outline, from
     /// bottom to top.
-    fn lathe(&mut self, foot: Vec3, outline: &dyn Fn(f32) -> (f32, f32), up: usize, paint: Paint) {
+    pub fn lathe(&mut self, foot: Vec3, outline: &(dyn Fn(f32) -> (f32, f32) + Sync), up: usize, paint: Paint) {
         self.fine(12, up, &|u, v| {
             let (y, r) = outline(v);
             // Clockwise from above, so that it faces outwards.
@@ -355,7 +413,7 @@ impl Maker {
         }, &|p, _| Some(paint(p)));
     }
 
-    fn tube(&mut self, from: Vec3, to: Vec3, radius: f32, color: Vec3) {
+    pub fn tube(&mut self, from: Vec3, to: Vec3, radius: f32, color: Vec3) {
         let d = (to - from).normalize_or(Vec3::Y);
         let a = d.any_orthonormal_vector();
         let b = d.cross(a);
@@ -519,24 +577,21 @@ fn reed_pipe(m: &mut Maker, at: Vec3, tall: f32, r: f32) {
 /// Glass, closed at the top, with eight collars that glow: the wider, the
 /// stronger that harmonic.
 fn voice_pipe(m: &mut Maker, at: Vec3, tall: f32, r: f32) {
-    let first = m.out.len();
+    m.alpha = 0.16;
     m.lathe(at, &|v| (v * tall, r), 10, &|_| Vec3::splat(0.85));
     m.lathe(at + Vec3::Y * tall, &|v| (r * 0.5 * (v * PI * 0.5).sin(), r * (v * PI * 0.5).cos()), 4, &|_| Vec3::splat(0.85));
-    m.out[first..].iter_mut().for_each(|s| s.alpha = 0.16);
+    (m.alpha, m.glows) = (1.0, true);
     for j in 0..8 {
-        let first = m.out.len();
         let own = ((at.x * 37.0 + j as f32 * 2.4).sin() * 0.5 + 0.5) * 0.5 + 0.5;
         let strong = own / (1.0 + 0.4 * j as f32);
+        let color = Vec3::splat(0.15 + 0.85 * strong);
         let foot = at + Vec3::Y * tall * (0.1 + 0.105 * j as f32);
         let (high, wide) = (tall * 0.04, r * (1.15 + 1.2 * strong));
-        m.lathe(foot, &|v| (v * high, wide), 2, &|_| Vec3::ONE);
-        m.lathe(foot + Vec3::Y * high, &|v| (0.0, wide + (r - wide) * v), 2, &|_| Vec3::ONE);
-        m.lathe(foot, &|v| (0.0, r + (wide - r) * v), 2, &|_| Vec3::ONE);
-        for s in &mut m.out[first..] {
-            s.shade = GLOWS;
-            s.color = Vec3::splat(0.15 + 0.85 * strong);
-        }
+        m.lathe(foot, &|v| (v * high, wide), 2, &|_| color);
+        m.lathe(foot + Vec3::Y * high, &|v| (0.0, wide + (r - wide) * v), 2, &|_| color);
+        m.lathe(foot, &|v| (0.0, r + (wide - r) * v), 2, &|_| color);
     }
+    m.glows = false;
 }
 
 /// Front pipes with feet and mouths, set in a wooden case with towers, and a
@@ -761,7 +816,7 @@ fn nave(m: &mut Maker, bays: u32, width: f32, height: f32, bay: f32) {
         let x = across(u);
         Vec3::new(x, wall + curve(x), far + v * long)
     }, &|p, _| Some(masonry(p.z, p.y - p.x.abs()) * 1.1));
-    let rib = |m: &mut Maker, path: &dyn Fn(f32) -> Vec3| {
+    let rib = |m: &mut Maker, path: &(dyn Fn(f32) -> Vec3 + Sync)| {
         m.fine(24, 6, &|u, v| {
             let p = path(u);
             let d = (path(u + 0.01) - path(u - 0.01)).normalize_or(Vec3::X);
@@ -837,7 +892,14 @@ fn window(m: &mut Maker, width: f32, height: f32, panes: u32) {
     // Finer than the frame: the picture is in the glass.
     let area = width * height;
     m.area += area * 3.0;
-    if m.step > 0.0 {
+    if m.sheets.is_some() {
+        let (corner, x, y) = (Vec3::X * width * -0.5, Vec3::X * width, Vec3::Y * height);
+        let inside = |p: Vec3| pointed(p.x, p.y, width, spring);
+        m.glows = true;
+        m.flat(corner, x, y, &|p| glass(p).filter(|_| inside(p)));
+        m.glows = false;
+        m.flat(corner, x, y, &|p| (inside(p) && glass(p).is_none()).then_some(Vec3::splat(0.03)));
+    } else if m.step > 0.0 {
         let step = m.step * 0.55;
         for i in 0..(area / (step * step) * COVER) as u32 {
             let p = Vec3::new(((i as f32 * 0.754_877_7).fract() - 0.5) * width, (i as f32 * 0.569_840_3).fract() * height, 0.0);

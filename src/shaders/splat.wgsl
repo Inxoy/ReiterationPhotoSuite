@@ -3,8 +3,6 @@
 // instants of an exposure this converges on exact, order-correct blending, so
 // nothing ever needs sorting and moving subjects may interpenetrate freely.
 
-@group(0) @binding(0) var<uniform> camera: Camera;
-@group(0) @binding(1) var shadows: texture_depth_2d;
 @group(1) @binding(0) var<uniform> object: Object;
 @group(1) @binding(1) var<storage, read> posed: array<Posed>;
 @group(1) @binding(2) var<storage, read> base: array<Base>;
@@ -27,22 +25,6 @@ fn nowhere() -> Varying {
     v.alpha = 0.0;
     v.id = 0u;
     return v;
-}
-
-// Can the lamp see this point?
-fn reaches(lamp: u32, from_lamp: vec3f) -> bool {
-    let info = camera.lamp_info[lamp];
-    if (info.y < 0.5) {
-        return true;
-    }
-    let d = turned(from_lamp);
-    let side = side_of(lamp, d);
-    let p = on_side(side, d);
-    let at = side.corner + clamp(p.xy / max(p.z, 1e-6) * 0.5 + 0.5, vec2f(0.0), vec2f(0.9999));
-    let depth = textureLoad(shadows, vec2i(at * SIDE), 0);
-    // Reversed depth: nearer is larger, nothing there is zero.
-    let slack = 0.008 + p.z * 0.006;
-    return depth * max(p.z - slack, info.x) <= info.x;
 }
 
 // Light arriving from the lamps.
@@ -98,6 +80,12 @@ fn vertex(@builtin(vertex_index) vi: u32, @builtin(instance_index) id: u32) -> V
         vec3f(s.cov_a.y, s.cov_a.w, s.cov_b.x),
         vec3f(s.cov_a.z, s.cov_b.x, s.cov_b.y),
     );
+    // Projection is taken as straight across a splat. For a large one beside
+    // the lens that is so wrong that it would lie over the whole picture.
+    let reach = sqrt(cov[0].x + cov[1].y + cov[2].z);
+    if (reach > 0.25 * c.w && max(abs(ndc.x), abs(ndc.y)) > 1.5) {
+        return nowhere();
+    }
     let half_size = camera.viewport.xy * 0.5;
     let cx = cov * jx;
     let cy = cov * jy;

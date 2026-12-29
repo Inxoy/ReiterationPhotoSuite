@@ -1,4 +1,4 @@
-// Puts every splat where it is at one instant of the exposure.
+// Puts every splat, and every corner of a mesh, where it is at one instant of the exposure.
 
 struct BoneMatrix {
     r0: vec4f,
@@ -42,14 +42,19 @@ fn abc(p: vec3f, drift: f32) -> vec3f {
 @compute @workgroup_size(256)
 fn main(@builtin(global_invocation_id) gid: vec3u) {
     let id = gid.x;
-    if (id >= object.counts.x) {
+    if (id >= arrayLength(&base)) {
         return;
     }
     let s = base[id];
     // Splats are spread over the time slice, which dissolves the stepping
     // between one sampled instant and the next.
-    let slice = random3(vec3u(id, object.counts.w, object.counts.z)).x;
-    let own = random3(vec3u(id, object.counts.w, 77u));
+    var slice = random3(vec3u(id, object.counts.w, object.counts.z)).x;
+    var own = random3(vec3u(id, object.counts.w, 77u));
+    let is_corner = s.scale.z <= 0.0;
+    if (is_corner) {
+        slice = slice_of(object);
+        own = vec3f(0.5);
+    }
     let t = mix(object.time.x, object.time.y, slice);
 
     var place = mat4x4f(
@@ -90,7 +95,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
 
     var p = (place * local).xyz;
     shape = mat3x3f(place[0].xyz, place[1].xyz, place[2].xyz) * shape;
-    let size = s.scale * object.fx.w;
+    let size = select(s.scale * object.fx.w, vec3f(1.0), is_corner);
     var spread = mat3x3f(shape[0] * size.x, shape[1] * size.y, shape[2] * size.z);
     var alpha = s.alpha * object.look.y;
 
@@ -163,6 +168,15 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
             default: {}
         }
         alpha *= exp(-f.b.z * age * reach);
+    }
+
+    if (is_corner) {
+        var corner: Posed;
+        corner.position = p;
+        corner.cov_a = vec4f(spread[2] / max(length(spread[2]), 1e-12), alpha);
+        corner.rg = s.rg;
+        posed[id] = corner;
+        return;
     }
 
     // The thinnest direction of a splat is the way its surface faces.

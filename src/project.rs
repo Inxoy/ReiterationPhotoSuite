@@ -33,6 +33,18 @@ pub struct Placement {
     pub scale: f32,
 }
 
+impl Source {
+    /// Can it be shown as triangles as well as splats?
+    pub fn has_both(&self) -> bool {
+        match self {
+            Source::File { .. } | Source::Light { .. } => false,
+            Source::Prop(prop) => prop.has_mesh(),
+            Source::Shape(shape) => shape.has_mesh(),
+            Source::Mannequin { .. } | Source::Stage | Source::Scan(_) | Source::Person(_) => true,
+        }
+    }
+}
+
 impl Default for Placement {
     fn default() -> Self {
         Self { position: Vec3::ZERO, rotation: Vec3::ZERO, scale: 1.0 }
@@ -67,6 +79,9 @@ pub struct Object {
     pub name: String,
     pub visible: bool,
     pub source: Source,
+    /// Shown as a mesh of triangles instead of splats, where there are both.
+    #[serde(default)]
+    pub mesh: bool,
     pub placement: Placement,
     pub path: Path,
     pub attach: Option<Attach>,
@@ -95,6 +110,7 @@ impl Object {
             name: name.into(),
             visible: true,
             source,
+            mesh: false,
             placement: Placement::default(),
             path: Path::default(),
             attach: None,
@@ -186,7 +202,7 @@ impl Object {
     }
 
     /// Beside a figure in the middle of the picture, or behind it when large.
-    fn set_down(&mut self, cloud: &Cloud) {
+    pub fn set_down(&mut self, cloud: &Cloud) {
         let (lo, hi) = cloud.bounds();
         let half = (hi - lo) * 0.5 * self.placement.scale;
         self.placement.position = if half.x > 0.8 { Vec3::new(0.0, 0.0, -1.0 - half.z) } else { Vec3::new(0.55 + half.x, 0.0, 0.2 - half.z) };
@@ -204,7 +220,9 @@ impl Object {
     }
 
     pub fn glows(&self) -> bool {
-        matches!(self.source, Source::Prop(Prop::Stars)) || !self.lamps().is_empty()
+        // Any part of a model from a file may give light.
+        let model = matches!(&self.source, Source::File { path, .. } if crate::splat::model::is_model(path));
+        model || matches!(self.source, Source::Prop(Prop::Stars)) || !self.lamps().is_empty()
     }
 
     pub fn is_light(&self) -> bool {
@@ -339,6 +357,7 @@ mod tests {
         for o in old["shot"]["objects"].as_array_mut().unwrap() {
             o.as_object_mut().unwrap().remove("throw").unwrap();
             o.as_object_mut().unwrap().remove("shadows").unwrap();
+            o.as_object_mut().unwrap().remove("mesh").unwrap();
         }
         assert_eq!(serde_json::from_value::<Project>(old).unwrap(), Project::default());
     }

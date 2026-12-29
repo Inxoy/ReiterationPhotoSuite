@@ -1,11 +1,15 @@
-//! Gaussian splat clouds on the CPU side.
+//! Gaussian splat clouds and meshes on the CPU side.
 
 pub mod load;
+pub mod mesh;
+pub mod model;
 pub mod procedural;
 pub mod props;
 pub mod rig;
 pub mod scans;
 pub mod shapes;
+mod sheets;
+pub mod solid;
 
 use crate::render::BaseSplat;
 use glam::{Quat, Vec3};

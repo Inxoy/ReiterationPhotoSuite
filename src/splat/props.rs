@@ -36,8 +36,8 @@ pub const THINGS: &[Prop] = &[Prop::Bust, Prop::Statue, Prop::Clock, Prop::Rocki
 pub const LAMPS: &[Prop] = &[Prop::Bulb, Prop::Candle, Prop::Lantern, Prop::StreetLamp, Prop::Tube, Prop::FairyLights];
 pub const SETS: &[Prop] = &[Prop::Backdrop, Prop::Stars];
 
-const PLINTH: Vec3 = Vec3::new(0.19, 0.5, 0.19);
-const TUBE: f32 = 1.2;
+pub(super) const PLINTH: Vec3 = Vec3::new(0.19, 0.5, 0.19);
+pub(super) const TUBE: f32 = 1.2;
 
 /// A point that throws light: where it is, and how large a glowing ball it stands for.
 pub type Lamp = (Vec3, f32);
@@ -112,6 +112,19 @@ impl Prop {
             Prop::FairyLights => (0..4).map(|i| (string(i as f32 / 4.0 + 0.125), 0.024)).collect(),
             _ => vec![],
         }
+    }
+
+    /// Only the parts that glow, to go with a mesh.
+    pub(super) fn flames(self) -> Cloud {
+        let mut rng = Rng::new(50);
+        let mut out = Vec::new();
+        match self {
+            Prop::Lantern | Prop::Candle => flame(&mut out, &mut rng, 0.235),
+            Prop::StreetLamp => glow(&mut out, &mut rng, Vec3::Y * 3.24, Vec3::splat(0.05), 300),
+            Prop::Bulb => glow(&mut out, &mut rng, Vec3::ZERO, Vec3::splat(0.03), 300),
+            _ => {}
+        }
+        Cloud { splats: out }
     }
 
     pub fn cloud(self) -> Cloud {
@@ -238,25 +251,37 @@ fn lid(out: &mut Vec<Splat>, rng: &mut Rng, y: f32, radius: f32, step: f32, albe
     }
 }
 
+const FLOOR: f32 = 4.2;
+const BEND: f32 = 1.0;
+const WALL: f32 = 2.6;
+const WIDTH: f32 = 6.0;
+
+/// The paper as a sheet, across and then away from the camera and up.
+pub(super) fn backdrop_at(u: f32, v: f32) -> Vec3 {
+    paper(u * WIDTH - WIDTH * 0.5, v * (FLOOR + BEND * FRAC_PI_2 + WALL)).0
+}
+
+/// Place at `s` metres along the paper, and how far it has turned upwards.
+fn paper(x: f32, s: f32) -> (Vec3, f32) {
+    let turn = ((s - FLOOR) / BEND).clamp(0.0, FRAC_PI_2);
+    let back = 2.4 - s.min(FLOOR) - BEND * turn.sin();
+    let up = BEND * (1.0 - turn.cos()) + (s - FLOOR - BEND * FRAC_PI_2).max(0.0);
+    // Just above any other floor, which would otherwise show through.
+    (Vec3::new(x, up + 0.012, back), turn)
+}
+
 /// Seamless paper: floor, a curve, then wall.
 fn backdrop(out: &mut Vec<Splat>, rng: &mut Rng) {
     const STEP: f32 = 0.03;
-    const FLOOR: f32 = 4.2;
-    const BEND: f32 = 1.0;
-    const WALL: f32 = 2.6;
-    const WIDTH: f32 = 6.0;
     let length = FLOOR + BEND * FRAC_PI_2 + WALL;
     let (across, along) = ((WIDTH / STEP) as i32, (length / STEP) as i32);
     for i in 0..across {
         for j in 0..along {
             let x = ((i as f32 + rng.f()) * STEP) - WIDTH * 0.5;
             let s = (j as f32 + rng.f()) * STEP;
-            let turn = ((s - FLOOR) / BEND).clamp(0.0, FRAC_PI_2);
-            let back = 2.4 - s.min(FLOOR) - BEND * turn.sin();
-            let up = BEND * (1.0 - turn.cos()) + (s - FLOOR - BEND * FRAC_PI_2).max(0.0);
+            let (p, turn) = paper(x, s);
             let normal = Quat::from_rotation_x(turn) * Vec3::Y;
-            // Just above any other floor, which would otherwise show through.
-            out.push(disc(Vec3::new(x, up + 0.012, back), normal, STEP * 0.95, Vec3::splat(0.7), 0.35));
+            out.push(disc(p, normal, STEP * 0.95, Vec3::splat(0.7), 0.35));
         }
     }
 }

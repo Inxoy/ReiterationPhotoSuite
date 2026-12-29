@@ -14,7 +14,7 @@ use crate::{
     optics::{Shutter, BODIES, LENSES},
     project::{figure, Attach, Object, Source},
     render::MAX_LAMPS,
-    splat::{props, rig, scans, shapes::{self, Dial}},
+    splat::{model, props, rig, scans, shapes::{self, Dial}},
 };
 use eframe::egui::{self, CollapsingHeader, ComboBox, DragValue, RichText, ScrollArea, Slider, Ui};
 use glam::Vec3;
@@ -22,6 +22,16 @@ use std::ops::RangeInclusive;
 
 fn slide(ui: &mut Ui, label: &str, value: &mut f32, range: RangeInclusive<f32>) {
     ui.add(Slider::new(value, range).text(label));
+}
+
+/// Things that come as splats and as triangles are added as `mesh` says.
+fn mesh_button(ui: &mut Ui, mesh: &mut bool) {
+    ui.horizontal(|ui| {
+        ui.label("Add things as");
+        ui.selectable_value(mesh, false, "splats").on_hover_text("Soft edges, and wind and explosions can scatter them");
+        ui.selectable_value(mesh, true, "3D models").on_hover_text("Triangles with pictures on them: crisp edges and fine detail");
+    });
+    ui.separator();
 }
 
 fn scan_buttons(ui: &mut Ui, group: &str, id: u64, added: &mut Option<Object>) {
@@ -170,7 +180,9 @@ impl App {
         let id = self.project.next_id();
         let mut added = None;
         let mut church = false;
+        let mut mesh = self.add_meshes;
         ui.menu_button("Add", |ui| {
+            mesh_button(ui, &mut mesh);
             if ui.button("Gaussian splat…").clicked() {
                 ui.close_menu();
                 if let Some(path) = rfd::FileDialog::new().add_filter("Gaussian splats", &["ply", "splat", "spz"]).pick_file() {
@@ -179,6 +191,13 @@ impl App {
                     let upright = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("spz"));
                     let turn = Vec3::new(if upright { 0.0 } else { 180.0 }, 0.0, 0.0);
                     added = Some(Object::new(id, name, Source::File { path, turn }));
+                }
+            }
+            if ui.button("3D model…").on_hover_text("glTF, OBJ or STL").clicked() {
+                ui.close_menu();
+                if let Some(path) = rfd::FileDialog::new().add_filter("3D models", model::FORMATS).pick_file() {
+                    let name = path.file_stem().map_or("Model".into(), |s| s.to_string_lossy().into_owned());
+                    added = Some(Object::new(id, name, Source::File { path, turn: Vec3::ZERO }));
                 }
             }
             let mut person = |name: &str, dress: bool| {
@@ -244,6 +263,7 @@ impl App {
                 ui.close_menu();
             }
         });
+        self.add_meshes = mesh;
         let room = matches!(&added, Some(Object { source: Source::Scan(key), .. }) if scans::scan(key).is_some_and(|s| s.is_room()));
         if church || room {
             // They bring their own floor.
@@ -254,9 +274,10 @@ impl App {
             }
         }
         if church {
-            self.project.shot.objects.extend(crate::project::church(id));
+            self.project.shot.objects.extend(crate::project::church(id).into_iter().map(|o| Object { mesh: mesh && o.source.has_both(), ..o }));
         }
-        if let Some(o) = added {
+        if let Some(mut o) = added {
+            o.mesh = mesh && o.source.has_both();
             self.selected = Some(o.id);
             self.rigging = false;
             self.project.shot.objects.push(o);
@@ -286,8 +307,16 @@ impl App {
         let lamps_used: usize = self.project.shot.objects.iter().filter(|o| o.visible && o.throw.is_some()).map(|o| o.lamps().len()).sum();
         let id = self.project.shot.objects[index].id;
         let loaded = self.engine.cloud(id).is_some();
+        let bounds = matches!(self.project.shot.objects[index].source, Source::File { .. }).then(|| self.engine.cloud(id).map(|c| c.bounds())).flatten();
         let o = &mut self.project.shot.objects[index];
         ui.text_edit_singleline(&mut o.name);
+        if o.source.has_both() {
+            ui.horizontal(|ui| {
+                ui.label("Shown as");
+                ui.selectable_value(&mut o.mesh, false, "splats");
+                ui.selectable_value(&mut o.mesh, true, "3D model");
+            });
+        }
 
         section(ui, "Placement", true, |ui| {
             vector(ui, "position", &mut o.placement.position, 0.01);
@@ -303,6 +332,14 @@ impl App {
                         }
                     }
                 });
+                if let Some((lo, hi)) = bounds {
+                    // Files come in any unit, and with their middle anywhere.
+                    if ui.button("Fit into the picture").on_hover_text("Makes it 1.7 m large and stands it on the floor").clicked() {
+                        o.placement.scale = 1.7 / (hi - lo).max_element().max(1e-6);
+                        o.placement.rotation = Vec3::ZERO;
+                        o.placement.position = Vec3::new(-(lo.x + hi.x) * 0.5, -lo.y, -(lo.z + hi.z) * 0.5) * o.placement.scale;
+                    }
+                }
             }
         });
 
@@ -330,7 +367,10 @@ impl App {
                 slide(ui, "glow, stops", &mut o.emission, -4.0..=14.0);
             }
             slide(ui, "opacity", &mut o.opacity, 0.0..=1.0);
-            slide(ui, "splat size", &mut o.splat_scale, 0.05..=3.0);
+            let triangles = o.mesh || matches!(&o.source, Source::File { path, .. } if model::is_model(path));
+            if !triangles {
+                slide(ui, "splat size", &mut o.splat_scale, 0.05..=3.0);
+            }
         });
 
         if !o.lamps().is_empty() {
@@ -379,7 +419,7 @@ impl App {
         if !o.is_light() {
             match &mut o.figure {
                 None => {
-                    if loaded && ui.button("Make this a person").on_hover_text("Fits a skeleton to the splat so it can move. Stand the capture upright first.").clicked() {
+                    if loaded && ui.button("Make this a person").on_hover_text("Fits a skeleton to it so it can move. Stand the capture upright first.").clicked() {
                         if let Some(rest) = self.engine.cloud(id).map(rig_guess) {
                             o.placement.scale = 1.7 / rig::height(&rest);
                             if o.placement.position == Vec3::ZERO {

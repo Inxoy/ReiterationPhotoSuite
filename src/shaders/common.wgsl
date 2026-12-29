@@ -1,9 +1,9 @@
-// Shared by deform.wgsl and splat.wgsl. Mirrors the structs in render/mod.rs.
+// Shared by everything that draws objects. Mirrors the structs in render/mod.rs.
 
 struct Posed {
     position: vec3f,
     alpha_facing: u32,  // 16 bits of opacity, 2 x 8 of direction
-    cov_a: vec4f,       // xx xy xz yy
+    cov_a: vec4f,       // xx xy xz yy; for the corner of a mesh, which way it faces and opacity
     cov_b: vec2f,       // yz zz
     rg: u32,
     b_time: u32,        // blue, and this splat's place inside the time slice
@@ -13,7 +13,7 @@ struct Base {
     position: vec3f,
     alpha: f32,
     rotation: vec4f,
-    scale: vec3f,
+    scale: vec3f,       // no thickness (z) marks the corner of a mesh
     loose: f32,
     rg: u32,
     b: u32,
@@ -36,7 +36,7 @@ struct Object {
     fx: vec4f,          // drag seconds, wind metres, gust rate, splat scale
     wind: vec4f,        // xyz direction
     look: vec4f,        // gain, opacity, highlight boost, power of glowing splats
-    counts: vec4u,      // splats, flows, sample seed, id
+    counts: vec4u,      // unused, flows, sample seed, id
     flows: array<Flow, 4>,
 };
 
@@ -82,4 +82,10 @@ fn pcg3(v0: vec3u) -> vec3u {
 
 fn random3(v: vec3u) -> vec3f {
     return vec3f(pcg3(v) >> vec3u(8u)) / 16777216.0;
+}
+
+// A mesh moves as one, or it would tear: its place in the time slice is
+// drawn once for every instant.
+fn slice_of(object: Object) -> f32 {
+    return random3(vec3u(object.counts.w, 5u, object.counts.z)).x;
 }

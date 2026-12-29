@@ -5,7 +5,7 @@ use crate::{
     optics::{self, sample_pupil, OVERSCAN},
     project::{turn_quat, Object, Shot, Source},
     render::*,
-    splat::{load, procedural, rig, scans, Cloud},
+    splat::{load, mesh::Model, model, procedural, rig, scans, solid, Cloud},
 };
 use glam::{Mat4, Quat, Vec2, Vec3};
 use std::{
@@ -14,13 +14,14 @@ use std::{
     sync::{mpsc, Arc},
 };
 
-type Loaded = (u64, Source, Result<Cloud, String>);
+type Loaded = (u64, Source, Result<Model, String>);
 
-/// A splat cloud with everything derived from it.
+/// A model with everything derived from it.
 struct Loadout {
     source: Source,
-    cloud: Option<Cloud>,
-    gpu: Option<GpuObject>,
+    mesh: bool,
+    model: Option<Model>,
+    gpu: Option<GpuModel>,
     bound_to: Option<rig::Rest>,
     /// The figure, moment and window the track was baked for.
     baked_for: Option<(Figure, f32, f32)>,
@@ -47,11 +48,11 @@ pub struct Engine {
     pub messages: Vec<String>,
 }
 
-fn on_shelf(cloud: Option<Cloud>, key: &str, messages: &mut Vec<String>) -> Option<Cloud> {
-    if cloud.is_none() {
+fn on_shelf(model: Option<Model>, key: &str, messages: &mut Vec<String>) -> Option<Model> {
+    if model.is_none() {
         messages.push(format!("this version has no built-in object called '{key}'"));
     }
-    cloud
+    model
 }
 
 impl Engine {
@@ -60,8 +61,9 @@ impl Engine {
         Self { renderer, loadouts: HashMap::new(), clips: HashMap::new(), sender, receiver, loading: 0, rest_pose_of: None, messages: vec![] }
     }
 
+    /// The splats of an object, or the corners of its mesh.
     pub fn cloud(&self, id: u64) -> Option<&Cloud> {
-        self.loadouts.get(&id)?.cloud.as_ref()
+        self.loadouts.get(&id)?.model.as_ref().map(|m| m.body())
     }
 
     pub fn clip(&mut self, file: &PathBuf) -> Option<Arc<Clip>> {
@@ -86,7 +88,7 @@ impl Engine {
             self.loading = self.loading.saturating_sub(1);
             let Some(loadout) = self.loadouts.get_mut(&id).filter(|l| l.source == source) else { continue };
             match result {
-                Ok(cloud) => loadout.cloud = Some(cloud),
+                Ok(model) => loadout.model = Some(model),
                 Err(e) => self.messages.push(e),
             }
         }
@@ -94,41 +96,41 @@ impl Engine {
 
         let window = shot.camera.window();
         for object in &shot.objects {
-            if self.loadouts.get(&object.id).is_none_or(|l| l.source != object.source) {
-                let cloud = match &object.source {
-                    Source::Mannequin { dress } => Some(procedural::mannequin(*dress)),
-                    Source::Stage => Some(procedural::stage()),
-                    Source::Light { radius } => Some(procedural::orb(*radius)),
-                    Source::Prop(prop) => Some(prop.cloud()),
-                    Source::Shape(shape) => Some(shape.cloud()),
-                    Source::Scan(key) => on_shelf(scans::scan(key).map(|s| s.cloud()), key, &mut self.messages),
-                    Source::Person(key) => on_shelf(scans::person(key).map(|p| p.cloud()), key, &mut self.messages),
+            if self.loadouts.get(&object.id).is_none_or(|l| l.source != object.source || l.mesh != object.mesh) {
+                let solid = object.mesh;
+                let model = match &object.source {
+                    Source::Mannequin { dress } => Some(if solid { solid::mannequin(*dress).into() } else { procedural::mannequin(*dress).into() }),
+                    Source::Stage => Some(if solid { solid::stage().into() } else { procedural::stage().into() }),
+                    Source::Light { radius } => Some(procedural::orb(*radius).into()),
+                    Source::Prop(prop) => Some(if solid { prop.model() } else { prop.cloud().into() }),
+                    Source::Shape(shape) => Some(if solid { shape.model() } else { shape.cloud().into() }),
+                    Source::Scan(key) => on_shelf(scans::scan(key).map(|s| if solid { s.model() } else { s.cloud().into() }), key, &mut self.messages),
+                    Source::Person(key) => on_shelf(scans::person(key).map(|p| if solid { p.model() } else { p.cloud().into() }), key, &mut self.messages),
                     Source::File { path, turn } => {
                         self.load_in_background(object.id, path.clone(), *turn);
                         None
                     }
                 };
-                let loadout = Loadout { source: object.source.clone(), cloud, gpu: None, bound_to: None, baked_for: None, track: None };
+                let loadout = Loadout { source: object.source.clone(), mesh: solid, model, gpu: None, bound_to: None, baked_for: None, track: None };
                 self.loadouts.insert(object.id, loadout);
                 changed = true;
             }
 
             let clip = object.figure.as_ref().and_then(|f| f.clip.as_ref()).map(|c| c.file.clone()).and_then(|f| self.clip(&f));
             let loadout = self.loadouts.get_mut(&object.id).unwrap();
-            let Some(cloud) = &loadout.cloud else { continue };
+            let Some(model) = &loadout.model else { continue };
 
             let rest = object.figure.as_ref().map(|f| f.rest);
             if loadout.gpu.is_none() || loadout.bound_to != rest {
-                let skin = rest.map(|r| rig::bind(cloud, &r));
                 loadout.bound_to = rest;
                 loadout.baked_for = None;
                 changed = true;
-                match self.renderer.upload(&cloud.pack(skin.as_deref())) {
+                match self.renderer.upload(model, |cloud| rest.map(|r| rig::bind(cloud, &r))) {
                     Ok(gpu) => loadout.gpu = Some(gpu),
                     Err(e) => {
                         self.messages.push(format!("{}: {e:#}", object.name));
                         // Do not try again every frame.
-                        loadout.cloud = None;
+                        loadout.model = None;
                         loadout.gpu = None;
                         continue;
                     }
@@ -159,7 +161,8 @@ impl Engine {
         self.loading += 1;
         let sender = self.sender.clone();
         std::thread::spawn(move || {
-            let result = load::load(&path, turn_quat(turn)).map_err(|e| format!("{}: {e:#}", path.display()));
+            let read = || Ok(if model::is_model(&path) { model::load(&path, turn_quat(turn))?.into() } else { load::load(&path, turn_quat(turn))?.into() });
+            let result = read().map_err(|e: anyhow::Error| format!("{}: {e:#}", path.display()));
             let _ = sender.send((id, Source::File { path, turn }, result));
         });
     }
@@ -192,7 +195,7 @@ impl Engine {
         offset * own
     }
 
-    fn drawn<'a>(&'a self, shot: &'a Shot) -> impl Iterator<Item = (&'a Object, &'a GpuObject)> + 'a {
+    fn drawn<'a>(&'a self, shot: &'a Shot) -> impl Iterator<Item = (&'a Object, &'a GpuModel)> + 'a {
         shot.objects
             .iter()
             .filter(|o| o.visible)
@@ -347,7 +350,6 @@ impl Engine {
             *slot = flow.uniform();
         }
         let follow = o.figure.as_ref().map(|f| f.follow).unwrap_or_default();
-        let count = self.cloud(o.id).map_or(0, |c| c.splats.len()) as u32;
         ObjectUniform {
             model0: self.model(shot, o, t0).to_cols_array_2d(),
             model1: self.model(shot, o, t1).to_cols_array_2d(),
@@ -356,7 +358,7 @@ impl Engine {
             fx: [follow.drag, if resting { 0.0 } else { follow.wind }, follow.gusts, o.splat_scale],
             wind: follow.wind_direction.normalize_or_zero().extend(0.0).to_array(),
             look: [o.gain.exp2(), o.opacity, o.highlights, o.emission.exp2()],
-            counts: [count, active.len() as u32, index, o.id as u32],
+            counts: [0, active.len() as u32, index, o.id as u32],
             flows,
         }
     }
@@ -502,6 +504,134 @@ mod tests {
         project.shot.objects.push(plinth);
         let [without, with] = both(&mut project);
         assert!(with < without * 0.9, "no shadow behind the plinth: {without} became {with}");
+    }
+
+    #[test]
+    fn meshes_look_like_their_splats() {
+        let Some(mut engine) = engine() else {
+            eprintln!("skipped: no graphics card");
+            return;
+        };
+        let mut project = crate::project::Project::default();
+        project.shot.light.background = 0.0;
+        project.shot.objects.push(Object::from_scan(9, scans::scan("cat").unwrap()));
+        project.shot.objects.push(Object::from_person(10, scans::person("man_suit").unwrap()));
+        // By room light, by a lamp with shadows, and by flash.
+        let mut lamp = Object::new(11, "Lamp", Source::Light { radius: 0.03 });
+        lamp.placement.position = Vec3::new(0.3, 1.8, 1.8);
+        lamp.opacity = 0.0;
+        for light in 0..3 {
+            if light == 1 {
+                project.shot.light.room = -12.0;
+                project.shot.objects.push(lamp.clone());
+            } else if light == 2 {
+                project.shot.objects.pop();
+                project.shot.light.flash.on = true;
+            }
+            let [splats, mesh] = [false, true].map(|mesh| {
+                for o in &mut project.shot.objects {
+                    o.mesh = mesh && o.source.has_both();
+                }
+                brightness(&mut engine, &project)
+            });
+            assert!((mesh / splats).log2().abs() < 0.6, "light {light}: splats {splats}, mesh {mesh}");
+        }
+    }
+
+    /// Splats left, mesh right, in target/previews/both.
+    fn compare(share: usize) {
+        use crate::{optics::Pose, project::Project, splat::{props::*, shapes}};
+        let mut engine = engine().expect("a graphics card");
+        let folder = std::path::Path::new("target/previews/both");
+        std::fs::create_dir_all(folder).unwrap();
+        let mut all: Vec<(String, Project)> = vec![("default".into(), Project::default())];
+        let empty = || {
+            let mut p = Project::default();
+            p.shot.objects.truncate(1);
+            p.shot.camera.shutter = 0.3;
+            p
+        };
+        for scan in scans::SCANS {
+            let mut p = empty();
+            p.shot.objects.push(Object::from_scan(9, scan));
+            if scan.is_room() {
+                p.shot.objects[0].visible = false;
+                p.shot.camera.focal = 28.0;
+                p.shot.camera.pose = Pose::look_at(Vec3::new(0.0, 1.6, 4.8), Vec3::new(0.0, 2.6, -5.0));
+            } else if !scan.lamps().is_empty() {
+                p.shot.light.room = -4.0;
+            }
+            all.push((scan.key.replace('/', "_"), p));
+        }
+        for person in scans::PEOPLE {
+            let mut p = empty();
+            p.shot.camera.shutter = 0.01;
+            p.shot.light.room = 6.6;
+            let mut o = Object::from_person(9, person);
+            o.placement.position.x = 0.0;
+            o.figure.as_mut().unwrap().motion = crate::motion::body::BodyMotion::preset("Walk");
+            p.shot.objects.push(o);
+            all.push((format!("person_{}", person.key), p));
+        }
+        for &shape in shapes::CHURCH.iter().chain(shapes::SHAPES) {
+            let mut p = empty();
+            p.shot.objects.push(Object::from_shape(9, shape));
+            p.shot.camera.pose = Pose::look_at(Vec3::new(1.5, 2.2, 7.5), Vec3::new(0.0, 1.7, -1.0));
+            if !shape.lamps().is_empty() {
+                p.shot.light.room = -4.0;
+            }
+            all.push((format!("shape_{}", shape.name().replace(' ', "_")), p));
+        }
+        for &prop in THINGS.iter().chain(LAMPS).chain(SETS) {
+            let mut p = empty();
+            p.shot.objects.push(Object::from_shelf(9, prop));
+            if LAMPS.contains(&prop) {
+                p.shot.light.room = -4.0;
+            }
+            all.push((format!("prop_{prop:?}"), p));
+        }
+        let only = std::env::var("ONLY").unwrap_or_default();
+        all.retain(|(name, _)| only.is_empty() || only.split(',').any(|o| o == name));
+        for (name, mut p) in all.into_iter().skip(share).step_by(4) {
+            let sides = [false, true].map(|mesh| {
+                for o in &mut p.shot.objects {
+                    o.mesh = mesh && o.source.has_both();
+                }
+                picture(&mut engine, &p, 480, 96)
+            });
+            let (w, h, _) = sides[0];
+            let mut out = image::RgbImage::new(w * 2, h);
+            for (k, (_, _, pixels)) in sides.iter().enumerate() {
+                for (i, v) in pixels.iter().enumerate() {
+                    out.put_pixel(i as u32 % w + k as u32 * w, i as u32 / w, image::Rgb(v.map(|v| (v.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8)));
+                }
+            }
+            out.save(folder.join(format!("{name}.png"))).unwrap();
+        }
+    }
+
+    #[test]
+    #[ignore = "makes pictures to look at"]
+    fn compare_0() {
+        compare(0);
+    }
+
+    #[test]
+    #[ignore = "makes pictures to look at"]
+    fn compare_1() {
+        compare(1);
+    }
+
+    #[test]
+    #[ignore = "makes pictures to look at"]
+    fn compare_2() {
+        compare(2);
+    }
+
+    #[test]
+    #[ignore = "makes pictures to look at"]
+    fn compare_3() {
+        compare(3);
     }
 
     /// `cargo test previews -- --ignored` puts pictures in target/previews.

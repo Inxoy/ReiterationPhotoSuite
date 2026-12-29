@@ -1,7 +1,8 @@
-//! The GPU side: posing splats, drawing instants, adding them up, developing.
+//! The GPU side: posing splats and meshes, drawing instants, adding them up, developing.
 
 mod pipelines;
 
+use crate::splat::{mesh::{Mesh, Model}, Cloud, Skin};
 use anyhow::{ensure, Context, Result};
 use bytemuck::{Pod, Zeroable};
 use glam::Mat4;
@@ -129,7 +130,7 @@ const _: () = {
     assert!(std::mem::size_of::<LensUniform>() as u64 <= SLOT);
 };
 
-/// Splats of one object, in video memory.
+/// Splats of one object, or the corners of its mesh, in video memory.
 pub struct GpuObject {
     count: u32,
     base: wgpu::Buffer,
@@ -138,8 +139,32 @@ pub struct GpuObject {
     draw_group: wgpu::BindGroup,
 }
 
+struct GpuPart {
+    indices: std::ops::Range<u32>,
+    pictures: wgpu::BindGroup,
+}
+
+struct GpuMesh {
+    corners: GpuObject,
+    uv: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    parts: Vec<GpuPart>,
+}
+
+pub struct GpuModel {
+    splats: Option<GpuObject>,
+    mesh: Option<GpuMesh>,
+}
+
+impl GpuModel {
+    /// Everything that has to be posed.
+    fn posable(&self) -> impl Iterator<Item = &GpuObject> {
+        self.splats.iter().chain(self.mesh.as_ref().map(|m| &m.corners))
+    }
+}
+
 pub struct DrawObject<'a> {
-    pub gpu: &'a GpuObject,
+    pub gpu: &'a GpuModel,
     /// Does it need posing again for every instant?
     pub moves: bool,
 }
@@ -257,10 +282,84 @@ impl Renderer {
         Ok(())
     }
 
-    pub fn upload(&self, splats: &[BaseSplat]) -> Result<GpuObject> {
+    /// `skin` binds a cloud to its skeleton, if there is one.
+    pub fn upload(&self, model: &Model, skin: impl Fn(&Cloud) -> Option<Vec<Skin>>) -> Result<GpuModel> {
+        let object = |cloud: &Cloud| self.upload_splats(&cloud.pack(skin(cloud).as_deref()));
+        let splats = if model.splats.splats.is_empty() { None } else { Some(object(&model.splats)?) };
+        let mesh = match &model.mesh {
+            Some(mesh) => Some(self.upload_mesh(mesh, object(&mesh.corners)?)?),
+            None => None,
+        };
+        ensure!(splats.is_some() || mesh.is_some(), "nothing to upload");
+        Ok(GpuModel { splats, mesh })
+    }
+
+    fn upload_mesh(&self, mesh: &Mesh, corners: GpuObject) -> Result<GpuMesh> {
+        let filled = |label: &str, bytes: &[u8], usage| {
+            ensure!(bytes.len() as u64 <= self.device.limits().max_buffer_size, "this model is too large for this graphics card");
+            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: bytes.len() as u64, usage: usage | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+            self.queue.write_buffer(&buffer, 0, bytes);
+            Ok(buffer)
+        };
+        let uv = filled("places in the picture", bytemuck::cast_slice(&mesh.uv), wgpu::BufferUsages::VERTEX)?;
+        let indices = filled("triangles", bytemuck::cast_slice(&mesh.indices), wgpu::BufferUsages::INDEX)?;
+        let mut parts = Vec::new();
+        for part in &mesh.parts {
+            let color = self.picture(part.color.as_ref(), [255; 4], wgpu::TextureFormat::Rgba8UnormSrgb, part.levels)?;
+            let relief = self.picture(part.relief.as_ref(), [128, 128, 255, 255], wgpu::TextureFormat::Rgba8Unorm, part.levels)?;
+            let pictures = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("pictures"),
+                layout: &self.pipes.picture_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&color) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&relief) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.pipes.repeat) },
+                ],
+            });
+            parts.push(GpuPart { indices: part.indices.clone(), pictures });
+        }
+        Ok(GpuMesh { corners, uv, indices, parts })
+    }
+
+    /// Uploads a picture with smaller and smaller copies of itself.
+    fn picture(&self, picture: Option<&image::RgbaImage>, plain: [u8; 4], format: wgpu::TextureFormat, levels: u32) -> Result<wgpu::TextureView> {
+        let plain = image::RgbaImage::from_pixel(1, 1, image::Rgba(plain));
+        let picture = picture.unwrap_or(&plain);
+        let (width, height) = picture.dimensions();
+        ensure!(width.max(height) <= self.device.limits().max_texture_dimension_2d, "a picture on this model is too large for this graphics card");
+        let levels = levels.min(width.max(height).ilog2() + 1);
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("picture"),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: levels,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let mut smaller;
+        let mut now = picture;
+        for level in 0..levels {
+            if level > 0 {
+                smaller = halved(now);
+                now = &smaller;
+            }
+            let (width, height) = now.dimensions();
+            self.queue.write_texture(
+                wgpu::ImageCopyTexture { texture: &texture, mip_level: level, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                now.as_raw(),
+                wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: None },
+                wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            );
+        }
+        Ok(texture.create_view(&wgpu::TextureViewDescriptor::default()))
+    }
+
+    fn upload_splats(&self, splats: &[BaseSplat]) -> Result<GpuObject> {
         ensure!(!splats.is_empty(), "nothing to upload");
-        ensure!(splats.len() <= (65_535 * WORKGROUP) as usize, "too many splats in one object");
-        self.check_storage("this splat", std::mem::size_of_val(splats) as u64)?;
+        ensure!(splats.len() <= (65_535 * WORKGROUP) as usize, "too many splats or corners in one object");
+        self.check_storage("this object", std::mem::size_of_val(splats) as u64)?;
         let base = self.storage("splats", bytemuck::cast_slice(splats));
         let posed = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("posed splats"),
@@ -295,9 +394,11 @@ impl Renderer {
     }
 
     /// Give a figure its baked movement.
-    pub fn set_track(&self, object: &mut GpuObject, matrices: &[BoneMatrix]) {
+    pub fn set_track(&self, model: &mut GpuModel, matrices: &[BoneMatrix]) {
         let track = self.storage("bone track", bytemuck::cast_slice(matrices));
-        object.pose_group = self.pose_group(&object.base, &object.posed, &track);
+        for object in model.splats.iter_mut().chain(model.mesh.as_mut().map(|m| &mut m.corners)) {
+            object.pose_group = self.pose_group(&object.base, &object.posed, &track);
+        }
     }
 
     pub fn film(&self, width: u32, height: u32) -> Result<Film> {
@@ -420,8 +521,10 @@ impl Renderer {
                 pass.set_pipeline(&self.pipes.pose);
                 for (k, draw) in draws.iter().enumerate() {
                     if draw.moves || first {
-                        pass.set_bind_group(0, &draw.gpu.pose_group, &[object_offset(i, k)]);
-                        pass.dispatch_workgroups(draw.gpu.count.div_ceil(WORKGROUP), 1, 1);
+                        for object in draw.gpu.posable() {
+                            pass.set_bind_group(0, &object.pose_group, &[object_offset(i, k)]);
+                            pass.dispatch_workgroups(object.count.div_ceil(WORKGROUP), 1, 1);
+                        }
                     }
                 }
             }
@@ -438,13 +541,20 @@ impl Renderer {
                     timestamp_writes: None,
                     occlusion_query_set: None,
                 });
-                pass.set_pipeline(&self.pipes.shadow);
                 pass.set_bind_group(0, &self.shadow_group, &[(i as u64 * CAMERA_SLOT) as u32]);
                 for (k, draw) in draws.iter().enumerate() {
-                    pass.set_bind_group(1, &draw.gpu.draw_group, &[object_offset(i, k)]);
-                    for &lamp in &casting {
-                        // The shader finds the lamp in the vertex number.
-                        pass.draw(lamp * 4..lamp * 4 + 4, 0..draw.gpu.count);
+                    if let Some(mesh) = &draw.gpu.mesh {
+                        pass.set_pipeline(&self.pipes.mesh_shadow);
+                        // Six sides for each lamp.
+                        mesh.draw(&mut pass, object_offset(i, k), casting.iter().map(|&lamp| lamp * 6..lamp * 6 + 6));
+                    }
+                    if let Some(splats) = &draw.gpu.splats {
+                        pass.set_pipeline(&self.pipes.shadow);
+                        pass.set_bind_group(1, &splats.draw_group, &[object_offset(i, k)]);
+                        for &lamp in &casting {
+                            // The shader finds the lamp in the vertex number.
+                            pass.draw(lamp * 4..lamp * 4 + 4, 0..splats.count);
+                        }
                     }
                 }
             }
@@ -466,11 +576,20 @@ impl Renderer {
                     timestamp_writes: None,
                     occlusion_query_set: None,
                 });
-                pass.set_pipeline(&self.pipes.splat);
                 pass.set_bind_group(0, &self.camera_group, &[(i as u64 * CAMERA_SLOT) as u32]);
+                // Meshes first: they hide many splats and cost little.
+                pass.set_pipeline(&self.pipes.mesh);
                 for (k, draw) in draws.iter().enumerate() {
-                    pass.set_bind_group(1, &draw.gpu.draw_group, &[object_offset(i, k)]);
-                    pass.draw(0..4, 0..draw.gpu.count);
+                    if let Some(mesh) = &draw.gpu.mesh {
+                        mesh.draw(&mut pass, object_offset(i, k), std::iter::once(0..1));
+                    }
+                }
+                pass.set_pipeline(&self.pipes.splat);
+                for (k, draw) in draws.iter().enumerate() {
+                    if let Some(splats) = &draw.gpu.splats {
+                        pass.set_bind_group(1, &splats.draw_group, &[object_offset(i, k)]);
+                        pass.draw(0..4, 0..splats.count);
+                    }
                 }
             }
             {
@@ -609,6 +728,31 @@ impl Renderer {
         let data = slice.get_mapped_range().to_vec();
         Ok((data, stride))
     }
+}
+
+impl GpuMesh {
+    fn draw(&self, pass: &mut wgpu::RenderPass, offset: u32, instances: impl Iterator<Item = std::ops::Range<u32>> + Clone) {
+        pass.set_bind_group(1, &self.corners.draw_group, &[offset]);
+        pass.set_vertex_buffer(0, self.uv.slice(..));
+        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+        for part in &self.parts {
+            pass.set_bind_group(2, &part.pictures, &[]);
+            for instances in instances.clone() {
+                pass.draw_indexed(part.indices.clone(), 0, instances);
+            }
+        }
+    }
+}
+
+/// Half the size, each pixel the mean of four.
+fn halved(from: &image::RgbaImage) -> image::RgbaImage {
+    let (w, h) = from.dimensions();
+    let raw = from.as_raw();
+    let at = |x: u32, y: u32| ((y.min(h - 1) * w + x.min(w - 1)) * 4) as usize;
+    image::RgbaImage::from_fn((w / 2).max(1), (h / 2).max(1), |x, y| {
+        let from = [at(2 * x, 2 * y), at(2 * x + 1, 2 * y), at(2 * x, 2 * y + 1), at(2 * x + 1, 2 * y + 1)];
+        image::Rgba(std::array::from_fn(|k| (from.iter().map(|i| raw[i + k] as u32).sum::<u32>() / 4) as u8))
+    })
 }
 
 fn object_offset(instant: usize, object: usize) -> u32 {
