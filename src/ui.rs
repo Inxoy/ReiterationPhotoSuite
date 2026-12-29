@@ -2,6 +2,7 @@
 
 use crate::{
     app::App,
+    edit::Action,
     engine::View,
     film::{FILMS, FILTERS, TONES},
     motion::{
@@ -15,15 +16,141 @@ use crate::{
     },
     optics::{Shutter, BODIES, LENSES},
     project::{figure, Attach, Object, Source},
-    render::MAX_LAMPS,
+    render::{MAX_LAMPS, MAX_OBJECTS},
     splat::{model, props, rig, scans, shapes::{self, Dial}},
 };
 use eframe::egui::{self, CollapsingHeader, ComboBox, DragValue, RichText, ScrollArea, Slider, Ui};
 use glam::Vec3;
 use std::ops::RangeInclusive;
 
+const HELP: &[(&str, &[(&str, &str)])] = &[
+    ("Objects", &[
+        ("Click", "Select. A click on nothing selects nothing"),
+        ("Drag", "Move. What stands on the ground slides over it"),
+        ("Shift+drag", "Lift it off the ground"),
+        ("Alt+drag", "Pull out a copy"),
+        ("Ctrl while dragging", "In steps of 10 cm or 15 degrees"),
+        ("Arrows, ring, square", "Move along one direction, turn, change size"),
+        ("Right-click", "Everything you can do with it"),
+        ("Arrow keys, PgUp, PgDn", "Move by 1 cm, with Shift by 10 cm"),
+        ("Ctrl+C, X, V, D", "Copy, cut, paste, duplicate"),
+        ("Del, H, L, G", "Delete, hide, lock, set down on the ground"),
+        ("Ctrl+Z, Ctrl+Y", "Undo, redo"),
+    ]),
+    ("Camera", &[
+        ("Right-drag", "Look around. Left-drag on the background does the same"),
+        ("Middle-drag", "Slide sideways, up and down"),
+        ("Wheel", "Forwards and back"),
+        ("W A S D, Q E", "Walk, down and up. Shift is faster"),
+        ("Double-click", "Focus there"),
+        ("F", "Look at the selected object"),
+    ]),
+    ("Taking a picture", &[
+        ("Exposure", "Shows the whole time the shutter is open. What moves is blurred"),
+        ("Moment", "Freezes one instant, which is easier for arranging things"),
+        ("Take picture", "Saves the picture in full size"),
+        ("Drop a file", "Adds a 3D model or splat, or opens a project"),
+    ]),
+];
+
+/// Something that can be added by name.
+#[derive(Clone, Copy)]
+enum Thing {
+    Dancer,
+    Mannequin,
+    Light,
+    Stage,
+    Scan(&'static scans::Scan),
+    Person(&'static scans::Person),
+    Fluid(&'static str),
+    Shape(shapes::Shape),
+    Prop(props::Prop),
+}
+
+impl Thing {
+    fn make(self, id: u64) -> Object {
+        let person = |name: &str, dress: bool| {
+            let mut o = Object::new(id, name, Source::Mannequin { dress });
+            o.figure = Some(figure(crate::splat::procedural::mannequin_rest(), BodyMotion::preset("Breathing")));
+            o
+        };
+        match self {
+            Thing::Dancer => person("Dancer", true),
+            Thing::Mannequin => person("Mannequin", false),
+            Thing::Light => {
+                let mut o = Object::new(id, "Light", Source::Light { radius: 0.02 });
+                o.placement.position = Vec3::new(0.0, 1.2, 0.8);
+                o.path.kind = PathKind::Lissajous;
+                o
+            }
+            Thing::Stage => Object::new(id, "Stage", Source::Stage),
+            Thing::Scan(s) => Object::from_scan(id, s),
+            Thing::Person(p) => Object::from_person(id, p),
+            Thing::Fluid(name) => Object::from_fluid(id, name),
+            Thing::Shape(shape) => Object::from_shape(id, shape),
+            Thing::Prop(prop) => Object::from_shelf(id, prop),
+        }
+    }
+}
+
+/// Everything built in: its name, where it is in the menu, and what it is.
+fn shelf() -> Vec<(&'static str, &'static str, Thing)> {
+    let mut all = vec![("Dancer", "People", Thing::Dancer), ("Mannequin", "People", Thing::Mannequin), ("Light", "Lamps", Thing::Light), ("Stage", "Sets and sky", Thing::Stage)];
+    all.extend(scans::PEOPLE.iter().map(|p| (p.name, "People", Thing::Person(p))));
+    all.extend(scans::SCANS.iter().map(|s| (s.name, s.group, Thing::Scan(s))));
+    for (group, names) in fluid::PRESETS {
+        all.extend(names.iter().map(|n| (*n, *group, Thing::Fluid(n))));
+    }
+    for (group, list) in [("Loose parts", shapes::LOOSE), ("Shapes", shapes::SHAPES), ("Church", shapes::CHURCH)] {
+        all.extend(list.iter().map(|s| (s.name(), group, Thing::Shape(*s))));
+    }
+    for (group, list) in [("Plain things", props::THINGS), ("Lamps", props::LAMPS), ("Sets and sky", props::SETS)] {
+        all.extend(list.iter().map(|p| (p.name(), group, Thing::Prop(*p))));
+    }
+    all
+}
+
 fn slide(ui: &mut Ui, label: &str, value: &mut f32, range: RangeInclusive<f32>) {
-    ui.add(Slider::new(value, range).text(label));
+    explained(ui.add(Slider::new(value, range).text(label)), label);
+}
+
+/// Photographers' words, and others that do not speak for themselves.
+const WORDS: &[(&str, &str)] = &[
+    ("aperture f/", "Low numbers let in more light and blur what is in front of and behind the focus"),
+    ("focus, m", "Distance that is sharp. Double-click something in the picture to focus on it"),
+    ("focal length, mm", "Low numbers see wide, high numbers bring things closer"),
+    ("ND filter, stops", "Grey glass before the lens. Each stop halves the light, which allows longer exposures"),
+    ("scene brightness, EV", "Makes the whole picture brighter or darker. Each step doubles the light"),
+    ("background light", "How bright empty space is"),
+    ("pan", "The camera turns sideways during the exposure, in degrees"),
+    ("tilt", "The camera turns up or down, in degrees"),
+    ("roll", "The camera turns around its own axis, in degrees"),
+    ("orbit focus point", "The camera circles around the point in focus, in degrees"),
+    ("zoom", "2 ends twice as close as it began"),
+    ("time held still", "Share of the exposure without movement. It leaves a sharp picture inside the blur"),
+    ("push, stops", "Develops longer: brighter, with more contrast and grain"),
+    ("grain", "How strong the grain of the film is"),
+    ("halation", "The red or white glow around bright lights, from light bouncing in the film"),
+    ("mist", "A soft veil over everything, as from a fogged lens"),
+    ("paper grade", "Contrast of the print: 0 is soft, 5 is hard"),
+    ("burn the edges", "Darkens the corners of the print"),
+    ("lens flaws", "1 is the real lens, 0 a perfect one"),
+    ("glow, stops", "How bright the glowing parts are. Each step doubles it"),
+    ("strength, stops", "How much light falls on other things. Each step doubles it"),
+    ("brightness, stops", "Each step doubles the brightness of this object"),
+    ("highlight power", "Lets the brightest parts shine, so that they leave trails"),
+    ("phase", "Where in its cycle it starts"),
+    ("restless", "Small movements that never repeat"),
+    ("hair and cloth lag, s", "How long loose parts trail behind"),
+    ("guide number, m", "Power of the flash"),
+    ("breaks at, m/s (0 at once)", "Speed of the blow that breaks it"),
+    ("turbulence, m/s", "How wildly it swirls"),
+];
+
+fn explained(response: egui::Response, label: &str) {
+    if let Some((_, text)) = WORDS.iter().find(|w| w.0 == label) {
+        response.on_hover_text(*text);
+    }
 }
 
 /// Things that come as splats and as triangles are added as `mesh` says.
@@ -46,7 +173,7 @@ fn scan_buttons(ui: &mut Ui, group: &str, id: u64, added: &mut Option<Object>) {
 }
 
 fn slide_log(ui: &mut Ui, label: &str, value: &mut f32, range: RangeInclusive<f32>) {
-    ui.add(Slider::new(value, range).logarithmic(true).text(label));
+    explained(ui.add(Slider::new(value, range).logarithmic(true).text(label)), label);
 }
 
 fn vector(ui: &mut Ui, label: &str, v: &mut Vec3, speed: f32) {
@@ -119,12 +246,28 @@ impl App {
             ui.add_space(6.0);
         });
         let editable = self.progress().is_none();
+        egui::TopBottomPanel::bottom("hint").show(ctx, |ui| ui.label(RichText::new(self.hint()).color(egui::Color32::from_gray(170))));
         egui::SidePanel::left("scene").default_width(330.0).show(ctx, |ui| {
             ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| ui.add_enabled_ui(editable, |ui| self.scene_panel(ui)));
         });
         egui::SidePanel::right("camera").default_width(350.0).show(ctx, |ui| {
             ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| ui.add_enabled_ui(editable, |ui| self.camera_panel(ui)));
         });
+    }
+
+    /// What the mouse can do right now.
+    fn hint(&self) -> &'static str {
+        if self.progress().is_some() {
+            "Taking the picture. You can carry on when it is done."
+        } else if self.grab.is_some() {
+            "Shift: lift or slide   ·   Ctrl: in steps   ·   Esc: put it back"
+        } else if self.rigging {
+            "Drag the joints onto the body   ·   Esc: done"
+        } else if self.selected.is_some() {
+            "Drag: move   ·   Shift+drag: lift   ·   Alt+drag: copy   ·   Arrows: one direction   ·   Ring: turn   ·   Square: size   ·   Right-click: more"
+        } else {
+            "Click: select   ·   Drag: move an object, or look around   ·   Wheel, WASD: walk   ·   Double-click: focus   ·   F1: help"
+        }
     }
 
     fn shutter_bar(&mut self, ui: &mut Ui) {
@@ -170,18 +313,42 @@ impl App {
 
     fn scene_panel(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            if ui.button("Open project").clicked() {
-                self.open_project();
+            ui.menu_button("Project", |ui| {
+                let entry = |ui: &mut Ui, name: &str, keys: &str| {
+                    let hit = ui.add(egui::Button::new(name).shortcut_text(keys)).clicked();
+                    if hit {
+                        ui.close_menu();
+                    }
+                    hit
+                };
+                if entry(ui, "New", "Ctrl+N") {
+                    self.new_project();
+                }
+                if entry(ui, "Open…", "Ctrl+O") {
+                    self.open_project();
+                }
+                if entry(ui, "Save", "Ctrl+S") {
+                    self.save_project(false);
+                }
+                if entry(ui, "Save as…", "Ctrl+Shift+S") {
+                    self.save_project(true);
+                }
+            });
+            if ui.add_enabled(self.history.can(true), egui::Button::new("Undo")).on_hover_text("Ctrl+Z").clicked() {
+                self.undo(true);
             }
-            if ui.button("Save project").clicked() {
-                self.save_project();
+            if ui.add_enabled(self.history.can(false), egui::Button::new("Redo")).on_hover_text("Ctrl+Y").clicked() {
+                self.undo(false);
+            }
+            if ui.button("Help").on_hover_text("F1").clicked() {
+                self.help = !self.help;
             }
         });
         ui.separator();
         self.object_list(ui);
         let Some(index) = self.project.shot.objects.iter().position(|o| Some(o.id) == self.selected) else {
             self.rigging = false;
-            ui.label("Select something to edit it.");
+            ui.label(RichText::new("Click something in the picture, or in the list above, to change it.").weak());
             return;
         };
         ui.separator();
@@ -192,45 +359,46 @@ impl App {
         let id = self.project.next_id();
         let mut added = None;
         let mut church = false;
+        let mut file = None;
         let mut mesh = self.add_meshes;
         ui.menu_button("Add", |ui| {
             mesh_button(ui, &mut mesh);
-            if ui.button("Gaussian splat…").clicked() {
+            let search = ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Type to find something").desired_width(220.0));
+            if !search.has_focus() && self.search.is_empty() && ui.input(|i| i.pointer.any_released()) {
+                search.request_focus();
+            }
+            if !self.search.trim().is_empty() {
+                let words = self.search.to_lowercase();
+                let found: Vec<_> = shelf().into_iter().filter(|(name, group, _)| words.split_whitespace().all(|w| name.to_lowercase().contains(w) || group.to_lowercase().contains(w))).collect();
+                let enter = search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                    ui.set_min_width(260.0);
+                    for (i, (name, group, thing)) in found.iter().enumerate() {
+                        if ui.add(egui::Button::new(*name).shortcut_text(*group).wrap_mode(egui::TextWrapMode::Extend)).clicked() || enter && i == 0 {
+                            added = Some(thing.make(id));
+                            ui.close_menu();
+                        }
+                    }
+                    if found.is_empty() {
+                        ui.label("Nothing by that name.");
+                    }
+                });
+                return;
+            }
+            if ui.button("Open a file…").on_hover_text("3D models (glTF, OBJ, STL) and gaussian splats (PLY, SPLAT, SPZ). You can also drop files on the window.").clicked() {
                 ui.close_menu();
-                if let Some(path) = rfd::FileDialog::new().add_filter("Gaussian splats", &["ply", "splat", "spz"]).pick_file() {
-                    let name = path.file_stem().map_or("Splat".into(), |s| s.to_string_lossy().into_owned());
-                    // .spz files are y up by definition; most others come upside down.
-                    let upright = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("spz"));
-                    let turn = Vec3::new(if upright { 0.0 } else { 180.0 }, 0.0, 0.0);
-                    added = Some(Object::new(id, name, Source::File { path, turn }));
+                let kinds = [&["ply", "splat", "spz"], model::FORMATS].concat();
+                file = rfd::FileDialog::new().add_filter("3D models and splats", &kinds).pick_file();
+            }
+            for (name, hint, thing) in [
+                ("Dancer (hair and skirt)", "A figure that moves", Thing::Dancer),
+                ("Mannequin", "A plain figure", Thing::Mannequin),
+                ("Light", "Moves through the picture and draws a line", Thing::Light),
+            ] {
+                if ui.button(name).on_hover_text(hint).clicked() {
+                    added = Some(thing.make(id));
+                    ui.close_menu();
                 }
-            }
-            if ui.button("3D model…").on_hover_text("glTF, OBJ or STL").clicked() {
-                ui.close_menu();
-                if let Some(path) = rfd::FileDialog::new().add_filter("3D models", model::FORMATS).pick_file() {
-                    let name = path.file_stem().map_or("Model".into(), |s| s.to_string_lossy().into_owned());
-                    added = Some(Object::new(id, name, Source::File { path, turn: Vec3::ZERO }));
-                }
-            }
-            let mut person = |name: &str, dress: bool| {
-                let mut o = Object::new(id, name, Source::Mannequin { dress });
-                o.figure = Some(figure(crate::splat::procedural::mannequin_rest(), BodyMotion::preset("Breathing")));
-                added = Some(o);
-            };
-            if ui.button("Dancer (hair and skirt)").clicked() {
-                person("Dancer", true);
-                ui.close_menu();
-            }
-            if ui.button("Mannequin").clicked() {
-                person("Mannequin", false);
-                ui.close_menu();
-            }
-            if ui.button("Light").on_hover_text("Moves through the picture and draws a line").clicked() {
-                let mut o = Object::new(id, "Light", Source::Light { radius: 0.02 });
-                o.placement.position = Vec3::new(0.0, 1.2, 0.8);
-                o.path.kind = PathKind::Lissajous;
-                added = Some(o);
-                ui.close_menu();
             }
             ui.menu_button("People", |ui| {
                 for person in scans::PEOPLE {
@@ -286,6 +454,12 @@ impl App {
             }
         });
         self.add_meshes = mesh;
+        if let Some(path) = file {
+            self.add_file(path);
+        }
+        if added.is_some() || church {
+            self.search.clear();
+        }
         let room = matches!(&added, Some(Object { source: Source::Scan(key), .. }) if scans::scan(key).is_some_and(|s| s.is_room()));
         if church || room {
             // They bring their own floor.
@@ -301,26 +475,73 @@ impl App {
         if let Some(mut o) = added {
             o.mesh = mesh && o.source.has_both();
             self.selected = Some(o.id);
+            self.fresh = Some(o.id);
             self.rigging = false;
             self.project.shot.objects.push(o);
         }
 
-        let mut remove = None;
+        ui.add_space(4.0);
+        let (mut menu, mut look) = (None, None);
         for o in &mut self.project.shot.objects {
             ui.horizontal(|ui| {
-                ui.checkbox(&mut o.visible, "");
-                if ui.selectable_label(self.selected == Some(o.id), &o.name).clicked() {
+                ui.checkbox(&mut o.visible, "").on_hover_text("Show or hide");
+                let name = if o.locked { format!("{} (locked)", o.name) } else { o.name.clone() };
+                let row = ui.selectable_label(self.selected == Some(o.id), name).on_hover_text("Double-click to look at it, right-click for more");
+                if row.clicked() || row.secondary_clicked() {
                     self.selected = Some(o.id);
                     self.rigging = false;
                 }
-                if ui.small_button("Remove").clicked() {
-                    remove = Some(o.id);
+                if row.double_clicked() {
+                    look = Some(o.id);
                 }
+                menu = menu.take().or(Some(row).filter(|r| r.context_menu_opened() || r.secondary_clicked()).map(|r| (o.id, r)));
             });
         }
-        if let Some(id) = remove {
-            self.project.shot.objects.retain(|o| o.id != id);
+        if let Some((id, row)) = menu {
+            row.context_menu(|ui| self.object_menu(ui, Some(id)));
         }
+        if look.is_some() {
+            self.act(ui.ctx(), Action::LookAt, look);
+        }
+        let shown = self.project.shot.objects.iter().filter(|o| o.visible).count();
+        if shown > MAX_OBJECTS {
+            ui.label(RichText::new(format!("{shown} objects are switched on. Only the first {MAX_OBJECTS} are drawn.")).small());
+        }
+    }
+
+    /// A model or splat from the disk.
+    pub(crate) fn add_file(&mut self, path: std::path::PathBuf) {
+        let kind = path.extension().map_or(String::new(), |e| e.to_string_lossy().to_lowercase());
+        if !model::is_model(&path) && !["ply", "splat", "spz"].contains(&kind.as_str()) {
+            self.status = format!("Cannot open .{kind} files. 3D models can be glb, gltf, obj or stl; splats ply, splat or spz.");
+            return;
+        }
+        let name = path.file_stem().map_or("Model".into(), |s| s.to_string_lossy().into_owned());
+        // .spz files are y up by definition; most other splats come upside down.
+        let turn = Vec3::new(if model::is_model(&path) || kind == "spz" { 0.0 } else { 180.0 }, 0.0, 0.0);
+        let id = self.project.next_id();
+        self.project.shot.objects.push(Object::new(id, name, Source::File { path, turn }));
+        self.selected = Some(id);
+        self.fresh = Some(id);
+        self.rigging = false;
+    }
+
+    pub(crate) fn help_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.help;
+        egui::Window::new("How it works").open(&mut open).default_width(520.0).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).collapsible(false).show(ctx, |ui| {
+            for (title, rows) in HELP {
+                ui.add_space(6.0);
+                ui.label(RichText::new(*title).strong());
+                egui::Grid::new(title).num_columns(2).spacing([22.0, 4.0]).show(ui, |ui| {
+                    for (what, does) in *rows {
+                        ui.label(RichText::new(*what).monospace());
+                        ui.label(*does);
+                        ui.end_row();
+                    }
+                });
+            }
+        });
+        self.help = open;
     }
 
     fn object_panel(&mut self, ui: &mut Ui, index: usize) {
@@ -330,8 +551,24 @@ impl App {
         let id = self.project.shot.objects[index].id;
         let loaded = self.engine.cloud(id).is_some();
         let bounds = matches!(self.project.shot.objects[index].source, Source::File { .. }).then(|| self.engine.cloud(id).map(|c| c.bounds())).flatten();
+        let mut action = None;
+        ui.horizontal_wrapped(|ui| {
+            for (name, keys, a) in [("Duplicate", "Ctrl+D", Action::Duplicate), ("Look at", "F: moves the camera to it", Action::LookAt), ("Focus", "Puts the focus of the lens on it", Action::Focus), ("Set down", "G: puts it on the ground", Action::SetDown), ("Delete", "Del", Action::Delete)] {
+                if ui.button(name).on_hover_text(keys).clicked() {
+                    action = Some(a);
+                }
+            }
+        });
+        if action.is_some() {
+            let id = self.project.shot.objects[index].id;
+            return self.act(ui.ctx(), action.unwrap(), Some(id));
+        }
         let o = &mut self.project.shot.objects[index];
-        ui.text_edit_singleline(&mut o.name);
+        ui.horizontal(|ui| {
+            ui.label("Name");
+            ui.text_edit_singleline(&mut o.name);
+        });
+        ui.checkbox(&mut o.locked, "Lock in place").on_hover_text("L: the mouse cannot move it");
         if o.source.has_both() {
             ui.horizontal(|ui| {
                 ui.label("Shown as");
@@ -341,8 +578,8 @@ impl App {
         }
 
         section(ui, "Placement", true, |ui| {
-            vector(ui, "position", &mut o.placement.position, 0.01);
-            vector(ui, "rotation", &mut o.placement.rotation, 0.5);
+            vector(ui, "position, m", &mut o.placement.position, 0.01);
+            vector(ui, "rotation, degrees", &mut o.placement.rotation, 0.5);
             slide_log(ui, "scale", &mut o.placement.scale, 0.01..=100.0);
             if let Source::File { turn, .. } = &mut o.source {
                 // Turns the capture itself, so that a skeleton fits. Reloads the file.
@@ -524,6 +761,8 @@ impl App {
     fn camera_panel(&mut self, ui: &mut Ui) {
         let error = self.project.develop.exposure_error(&self.project.shot.camera, self.project.shot.light.scene_ev);
         let current_pose = self.project.shot.camera.pose;
+        let before = (self.project.shot.camera.clone(), self.project.develop);
+        let keep = &mut self.settings.keep_brightness;
         let shot = &mut self.project.shot;
         let c = &mut shot.camera;
 
@@ -561,8 +800,9 @@ impl App {
         section(ui, "Exposure", true, |ui| {
             let fastest = c.body().fastest;
             ui.add(Slider::new(&mut c.shutter, fastest..=600.0).logarithmic(true).text("shutter").custom_formatter(|v, _| seconds(v as f32)).custom_parser(parse_seconds));
+            ui.checkbox(keep, "Keep the picture as bright").on_hover_text("When the shutter, aperture or film change, the scene brightness makes up for it");
             slide(ui, "ND filter, stops", &mut c.nd_stops, 0.0..=20.0);
-            slide(ui, "scene brightness, EV", &mut shot.light.scene_ev, -6.0..=16.0);
+            slide(ui, "scene brightness, EV", &mut shot.light.scene_ev, -16.0..=20.0);
             ui.add(Slider::new(&mut shot.light.room, -12.0..=3.0).text("room light, stops")).on_hover_text("The light already on everything. Turn it down to let lamps light the scene.");
             let word = if error.abs() < 0.17 { "Correct exposure".to_string() } else { format!("{:.1} stops {}", error.abs(), if error > 0.0 { "over" } else { "under" }) };
             ui.horizontal(|ui| {
@@ -578,7 +818,7 @@ impl App {
             slide_log(ui, "background light", &mut shot.light.background, 0.0..=2.0);
         });
 
-        section(ui, "Camera movement", true, |ui| moves_panel(ui, &mut shot.moves, c, current_pose));
+        section(ui, "Camera movement", shot.moves != CameraMove::default(), |ui| moves_panel(ui, &mut shot.moves, c, current_pose));
 
         section(ui, "Gravity and wind", false, |ui| {
             let w = &mut shot.world;
@@ -657,7 +897,19 @@ impl App {
             ui.add(Slider::new(&mut self.settings.live_size, 400..=2400).text("live long side, pixels"));
             ui.checkbox(&mut self.settings.paused, "Pause the live view");
             ui.checkbox(&mut self.settings.thirds, "Show thirds");
+            ui.checkbox(&mut self.settings.handles, "Show handles on the selected object");
         });
+
+        if self.settings.keep_brightness {
+            let (camera, develop) = (&self.project.shot.camera, &self.project.develop);
+            let (mut old, mut film) = (camera.clone(), *develop);
+            (old.body, old.lens, old.focal, old.shutter, old.f_number) = (before.0.body, before.0.lens, before.0.focal, before.0.shutter, before.0.f_number);
+            (film.film, film.push) = (before.1.film, before.1.push);
+            let change = develop.exposure_error(camera, 0.0) - film.exposure_error(&old, 0.0);
+            if change.is_finite() {
+                self.project.shot.light.scene_ev = (self.project.shot.light.scene_ev - change).clamp(-16.0, 20.0);
+            }
+        }
     }
 }
 

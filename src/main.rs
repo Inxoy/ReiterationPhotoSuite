@@ -1,10 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod edit;
 mod engine;
 #[cfg(test)]
 mod experiments;
 mod film;
+mod hands;
 #[cfg(test)]
 mod making;
 mod motion;

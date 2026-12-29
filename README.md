@@ -60,7 +60,7 @@ Select an object and choose *Physics > Let it…*: fall, tumble, bounce, topple,
 
 ## Splats or 3D models
 
-Splats and ordinary triangle models can be mixed in one picture. *Add > 3D model…* opens glTF (`.glb`, `.gltf`), OBJ and STL files. *Fit into the picture* under *Placement* helps when a file uses other units. *Make this a person* works on models too.
+Splats and ordinary triangle models can be mixed in one picture. *Add > Open a file…* opens glTF (`.glb`, `.gltf`), OBJ and STL files. *Fit into the picture* under *Placement* helps when a file uses other units. *Make this a person* works on models too.
 
 Nearly every built-in object comes in both forms. *Add things as*, at the top of the *Add* menu, chooses for new objects, and *Shown as* switches one that is already there. Models have crisp edges and finer textures and usually draw faster. Splats are softer, and smoke or shatter can take them apart.
 
@@ -84,7 +84,35 @@ Lamps cast shadows, softer the larger the lamp is. *Cast shadows* turns this off
 
 ## Controls
 
-Right-drag looks, middle-drag slides, WASD and QE move (Shift is faster), the wheel dollies, a click focuses. *Moment* freezes one instant for composing. *Exposure* shows the whole thing building up. *Picture and speed* sets how much of the graphics card is used.
+The line at the bottom of the window says what the mouse can do at that point. F1 lists everything.
+
+| Objects | |
+| --- | --- |
+| Click | Select. The stage and rooms are scenery: select them in the list |
+| Drag | Move. Things on the ground slide over it, others follow the pointer |
+| Shift+drag | Lift off the ground |
+| Alt+drag | Pull out a copy |
+| Ctrl while dragging | Steps of 10 cm or 15 degrees |
+| Arrows, ring, square | Move along one direction, turn, change size |
+| Right-click | Menu |
+| Arrow keys, PgUp, PgDn | Move by 1 cm, with Shift 10 cm |
+| Ctrl+C, X, V, D, Del | Copy, cut, paste, duplicate, delete |
+| Ctrl+Z, Ctrl+Y | Undo, redo |
+| H, L, G | Hide, lock in place, set down on the ground |
+
+| Camera | |
+| --- | --- |
+| Right-drag, or drag the background | Look around |
+| Middle-drag, wheel | Slide, go forwards and back |
+| WASD, QE | Walk, down and up. Shift is faster |
+| Double-click | Focus there |
+| F | Look at the selected object |
+
+*Add* has a search field. 3D models, splats and projects can be dropped on the window. Ctrl+S saves to the same file again, and the program asks before it closes with unsaved changes.
+
+*Keep the picture as bright*, under *Exposure*, adjusts the scene brightness when shutter, aperture or film change. Turn it off to see what they do to the exposure.
+
+*Moment* freezes one instant for composing. *Exposure* shows the whole thing building up. *Picture and speed* sets how much of the graphics card is used.
 
 All drawing, lighting, shadows, posing, water, smoke and developing run on the graphics card. The processor loads models, prepares movements, and works out falling and breaking objects and what stands in the way of water. In heavy scenes, shadows cost the most: turning off *Cast shadows* on a lamp helps more than anything else.
 
@@ -101,4 +129,4 @@ All drawing, lighting, shadows, posing, water, smoke and developing run on the g
 - At most 16 points of light. Light tubes, fairy lights, windows and large chandeliers use 4 each.
 - Water does not fill things or push them, and has no reflections. Things in its way count where they are in the middle of the exposure.
 - Falling things collide as if wrapped tightly in paper, so a ring has no hole. Broken pieces are hollow. People do not fall.
-- At most 24 visible objects and 4 flows per object.
+- At most 64 visible objects and 4 flows per object. One object can be selected at a time.

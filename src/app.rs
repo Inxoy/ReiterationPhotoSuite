@@ -1,7 +1,9 @@
 //! The running program: live view, navigation, taking the picture.
 
 use crate::{
+    edit::History,
     engine::{picture_size, Engine, View},
+    hands::Grab,
     project::{Project, Shot},
     render::{Film, Renderer},
     splat::rig,
@@ -20,6 +22,10 @@ pub struct Settings {
     /// Long side of the live view.
     pub live_size: u32,
     pub thirds: bool,
+    /// Show the handles of the selected object.
+    pub handles: bool,
+    /// Keep the picture as bright when shutter, aperture or film change.
+    pub keep_brightness: bool,
     pub paused: bool,
 }
 
@@ -67,6 +73,22 @@ pub struct App {
     developed: Option<(crate::film::Develop, u32)>,
     taking: Option<Taking>,
     pace: Pace,
+    pub(crate) grab: Option<Grab>,
+    pub history: History,
+    pub(crate) copied: Option<crate::project::Object>,
+    /// Just added, and not put in its place yet.
+    pub(crate) fresh: Option<u64>,
+    /// The project as it is on the disk, and where.
+    clean: Project,
+    pub file: Option<PathBuf>,
+    title: String,
+    pub help: bool,
+    /// What was typed to find something to add.
+    pub search: String,
+    /// The window was asked to close while there were changes.
+    leaving: bool,
+    /// Where the picture is on the screen.
+    pub(crate) frame: Rect,
     saved: (mpsc::Sender<String>, mpsc::Receiver<String>),
     dragged_joint: Option<usize>,
     /// Skeleton while a joint is being dragged. Splats are bound on release.
@@ -76,18 +98,35 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Result<Self> {
         let gpu = cc.wgpu_render_state.clone().context("no graphics card with Vulkan or DirectX 12 was found")?;
-        cc.egui_ctx.set_visuals(egui::Visuals::dark());
+        Ok(Self::with(gpu, &cc.egui_ctx))
+    }
+
+    pub(crate) fn with(gpu: egui_wgpu::RenderState, ctx: &egui::Context) -> Self {
+        ctx.set_visuals(egui::Visuals::dark());
+        ctx.style_mut(|s| s.spacing.slider_width = 140.0);
         let engine = Engine::new(Renderer::new(gpu.device.clone(), gpu.queue.clone()));
-        Ok(Self {
-            project: Project::default(),
+        let project = Project::default();
+        Self {
+            history: History::new(&project),
+            clean: project.clone(),
+            project,
+            grab: None,
+            copied: None,
+            fresh: None,
+            file: None,
+            title: String::new(),
+            help: false,
+            search: String::new(),
+            leaving: false,
+            frame: Rect::NOTHING,
             engine,
-            settings: Settings { speed: 256, live_samples: 256, live_size: 1100, thirds: false, paused: false },
+            settings: Settings { speed: 256, live_samples: 256, live_size: 1100, thirds: false, handles: true, keep_brightness: true, paused: false },
             view: View::Exposure,
             playing: false,
-            selected: Some(2),
+            selected: None,
             rigging: false,
             add_meshes: false,
-            status: "Right-drag to look, WASD and QE to move, click to focus.".into(),
+            status: "Click something in the picture to select it, or press F1 for help.".into(),
             gpu,
             film: None,
             texture: None,
@@ -98,7 +137,7 @@ impl App {
             saved: mpsc::channel(),
             dragged_joint: None,
             draft_rest: None,
-        })
+        }
     }
 
     pub fn progress(&self) -> Option<f32> {
@@ -160,34 +199,64 @@ impl App {
         });
     }
 
-    pub fn save_project(&mut self) {
-        let Some(path) = rfd::FileDialog::new().add_filter("Project", &["json"]).set_file_name("project.json").save_file() else { return };
+    /// To the file it came from, unless `elsewhere`.
+    pub fn save_project(&mut self, elsewhere: bool) {
+        let ask = || {
+            let name = self.file.as_ref().and_then(|f| f.file_name()).map_or("project.json".into(), |n| n.to_string_lossy().into_owned());
+            rfd::FileDialog::new().add_filter("Project", &["json"]).set_file_name(name).save_file()
+        };
+        let Some(path) = self.file.clone().filter(|_| !elsewhere).or_else(ask) else { return };
+        self.write_project(path);
+    }
+
+    pub(crate) fn write_project(&mut self, path: PathBuf) {
         let result = serde_json::to_string_pretty(&self.project).map_err(anyhow::Error::from).and_then(|s| Ok(std::fs::write(&path, s)?));
         self.status = match result {
-            Ok(()) => format!("Saved {}", path.display()),
+            Ok(()) => {
+                self.clean = self.project.clone();
+                let message = format!("Saved {}", path.display());
+                self.file = Some(path);
+                message
+            }
             Err(e) => format!("Could not save: {e:#}"),
         };
     }
 
+    pub fn new_project(&mut self) {
+        self.replace(Project::default(), None);
+        self.status = "New project. Ctrl+Z goes back to the last one.".into();
+    }
+
+    fn replace(&mut self, project: Project, file: Option<PathBuf>) {
+        self.history.settle(&self.project);
+        self.clean = project.clone();
+        self.project = project;
+        self.file = file;
+        self.selected = None;
+        self.rigging = false;
+        self.grab = None;
+        self.fresh = None;
+    }
+
+    /// Is there anything that is not on the disk? Looking around in a new
+    /// project does not count.
+    pub fn changed(&self) -> bool {
+        self.project != self.clean && (self.file.is_some() || History::new(&self.clean).would_change(&self.project))
+    }
+
     pub fn open_project(&mut self) {
         let Some(path) = rfd::FileDialog::new().add_filter("Project", &["json"]).pick_file() else { return };
+        self.read_project(path);
+    }
+
+    pub(crate) fn read_project(&mut self, path: PathBuf) {
         let result = std::fs::read_to_string(&path).map_err(anyhow::Error::from).and_then(|s| Ok(serde_json::from_str::<Project>(&s)?));
         match result {
             Ok(p) => {
-                self.project = p;
-                self.selected = None;
-                self.rigging = false;
                 self.status = format!("Opened {}", path.display());
+                self.replace(p, Some(path));
             }
             Err(e) => self.status = format!("Could not open {}: {e:#}", path.display()),
-        }
-    }
-
-    /// Seconds into the exposure that the overlay should show.
-    fn overlay_time(&self) -> f32 {
-        match self.view {
-            View::Moment(k) => k * self.project.shot.camera.window(),
-            View::Exposure | View::InOrder => 0.0,
         }
     }
 
@@ -264,13 +333,14 @@ impl App {
         let gate = self.project.shot.camera.gate();
         let scale = ((area.width() - 24.0) / gate.x).min((area.height() - 24.0) / gate.y).max(0.01);
         let frame = Rect::from_center_size(area.center(), vec2(gate.x, gate.y) * scale);
+        self.frame = frame;
         let painter = ui.painter_at(area);
         painter.rect_filled(area, 0.0, Color32::from_gray(14));
         if let Some(id) = self.texture {
             painter.image(id, frame, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         }
         if self.settings.thirds {
-            let line = Stroke::new(1.0, Color32::from_white_alpha(50));
+            let line = Stroke::new(1.0_f32, Color32::from_white_alpha(50));
             for k in [1.0 / 3.0, 2.0 / 3.0] {
                 painter.vline(frame.left() + frame.width() * k, frame.y_range(), line);
                 painter.hline(frame.x_range(), frame.top() + frame.height() * k, line);
@@ -281,27 +351,17 @@ impl App {
         }
 
         let on_joint = self.rigging && self.edit_joints(ui, &response, frame, &painter);
-        self.navigate(ui, &response, frame.height());
-
-        if response.clicked() && !on_joint {
-            if let (Some(p), Some(film)) = (response.interact_pointer_pos().filter(|p| frame.contains(*p)), &self.film) {
-                let at = vec2((p.x - frame.left()) / frame.width(), (p.y - frame.top()) / frame.height());
-                match self.engine.renderer.distance_at(film, at.x, at.y) {
-                    Some(d) => {
-                        self.project.shot.camera.focus = d;
-                        self.status = format!("Focused at {d:.2} m");
-                    }
-                    None => self.status = "Nothing to focus on there.".into(),
-                }
-            }
-        }
+        let busy = self.handle_objects(ui, &response, frame, &painter) || on_joint;
+        self.navigate(ui, &response, frame.height(), !busy);
+        response.context_menu(|ui| self.object_menu(ui, self.selected));
     }
 
-    fn navigate(&mut self, ui: &egui::Ui, response: &egui::Response, frame_height: f32) {
+    /// `left`: is the left button free to look around with?
+    fn navigate(&mut self, ui: &egui::Ui, response: &egui::Response, frame_height: f32, left: bool) {
         let camera = &mut self.project.shot.camera;
         // One screen of dragging turns the camera by one field of view.
         let radians = camera.gate().y / camera.focal / frame_height.max(1.0);
-        if response.dragged_by(PointerButton::Secondary) {
+        if response.dragged_by(PointerButton::Secondary) || left && response.dragged_by(PointerButton::Primary) {
             let d = response.drag_delta();
             camera.pose.yaw += d.x * radians;
             camera.pose.pitch = (camera.pose.pitch - d.y * radians).clamp(-1.55, 1.55);
@@ -349,7 +409,7 @@ impl App {
         let points = rest.map(project);
         for joint in 1..rig::JOINTS {
             if let (Some((a, _)), Some((b, _))) = (points[rig::PARENT[joint]], points[joint]) {
-                painter.line_segment([a, b], Stroke::new(1.5, Color32::from_rgb(230, 170, 60)));
+                painter.line_segment([a, b], Stroke::new(1.5_f32, Color32::from_rgb(230, 170, 60)));
             }
         }
         let pointer = ui.input(|i| i.pointer.interact_pos());
@@ -405,14 +465,90 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.refresh(ctx);
+    }
+}
+
+impl App {
+    pub(crate) fn refresh(&mut self, ctx: &egui::Context) {
         while let Ok(message) = self.saved.1.try_recv() {
             self.status = message;
         }
+        if self.taking.is_none() {
+            self.keys(ctx);
+            self.dropped_files(ctx);
+        }
         self.panels(ctx);
+        self.help_window(ctx);
+        self.closing(ctx);
         egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| self.viewport(ui));
         self.project.shot.camera.constrain();
         self.continue_picture(ctx);
         self.update_live(ctx);
+        self.place_fresh();
+        // A step to undo ends when nothing is held and nothing is being typed.
+        let busy = self.fresh.is_some() || self.grab.is_some() || ctx.wants_keyboard_input() || ctx.input(|i| i.pointer.any_down() || !i.keys_down.is_empty());
+        if !busy {
+            self.history.settle(&self.project);
+        }
+        self.name_window(ctx);
+    }
+
+    fn dropped_files(&mut self, ctx: &egui::Context) {
+        let files = ctx.input(|i| i.raw.dropped_files.clone());
+        for path in files.into_iter().filter_map(|f| f.path) {
+            if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")) {
+                self.read_project(path);
+            } else {
+                self.add_file(path);
+            }
+        }
+        if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
+            let area = ctx.screen_rect();
+            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("drop")));
+            painter.rect_filled(area, 0.0, Color32::from_black_alpha(170));
+            painter.text(area.center(), egui::Align2::CENTER_CENTER, "Drop a 3D model, a splat or a project", egui::FontId::proportional(26.0), Color32::WHITE);
+        }
+    }
+
+    /// Asks before changes are lost.
+    fn closing(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.leaving && self.changed() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.leaving = true;
+        }
+        if !self.leaving {
+            return;
+        }
+        egui::Window::new("Save your changes?").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            ui.label("This project has changes that are not saved.");
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Save").clicked() {
+                    self.save_project(false);
+                    if self.changed() {
+                        self.leaving = false;
+                    } else {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                }
+                if ui.button("Close without saving").clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                if ui.button("Keep working").clicked() {
+                    self.leaving = false;
+                }
+            });
+        });
+    }
+
+    fn name_window(&mut self, ctx: &egui::Context) {
+        let name = self.file.as_ref().and_then(|f| f.file_stem()).map_or("Untitled".into(), |n| n.to_string_lossy().into_owned());
+        let title = format!("{name}{} - Reiteration", if self.changed() { " (changed)" } else { "" });
+        if title != self.title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
     }
 }
 

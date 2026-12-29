@@ -90,7 +90,9 @@ The split in figure~\ref{fig:pipeline} is the central design decision. Everythin
 File & Task \\
 \midrule
 \file{main.rs}, \file{app.rs} & Window, live view, navigation, taking and saving pictures \\
-\file{ui.rs} & Control panels \\
+\file{ui.rs} & Control panels, the shelf of things to add, help\\
+\file{hands.rs} & The mouse in the picture: selecting, dragging, handles\\
+\file{edit.rs} & Copying, deleting, undo, keyboard, placing new objects \\
 \file{project.rs} & Everything that is saved with a photograph \\
 \file{engine.rs} & Turns the description of a shot into instants for the graphics card \\
 \file{optics.rs} & Camera bodies, lenses, the projection for one ray bundle \\
@@ -108,6 +110,23 @@ File & Task \\
 A \code{Project} holds a \code{Shot} (objects, camera, camera move, light and the scene time at which the shutter opens) and the \code{Develop} settings, saved together as JSON. \code{Engine::sync} compares the shot with what is on the graphics card. It loads files on a background thread, binds skeletons and bakes movement only where something changed. \code{Engine::expose} then adds instants to a \code{Film}, at most 32 per submission.
 
 The live view restarts whenever the shot differs from the one being exposed. By default it is 1100~pixels on the long side, stops at 256 instants. How many are added per screen refresh follows the graphics card, both here and for the final picture: half as many again whenever the last ones were finished in time, fewer when it falls behind, and never more than \ui{most instants per refresh}. A final picture defaults to 3000~pixels and 512~instants. Both totals are rounded up to a multiple of four, which section~\ref{sec:flash} needs. The final picture is written as a 16-bit PNG with the sRGB curve.
+
+\subsection{Selecting and moving with the mouse}
+\label{sec:hands}
+
+\paragraph{What was clicked.} \code{Engine::pick} draws every visible object by itself on a small sheet of film (900~pixels long), through the middle of the lens, and reads back the distances in a square of $16\times16$ pixels around the pointer. This is exact for skinned, falling and flowing objects too, because it uses the same shaders as the picture. The nearest object that fills a quarter of the square wins. Thinner ones, such as wires and smoke, count only when nothing solid but scenery is behind them. In the exposure view, moving objects are drawn at five moments, so a click anywhere on a trail can find them. Lights and springs of water have a mark to click instead. With three objects this takes about 8~ms. The stage, rooms, floors and the sky are scenery: they hide what is behind them but are never selected this way.
+
+\paragraph{Dragging.} Every position is worked out from where the drag began, so errors do not add up. Something that stands within 0.3~m of height 0 slides over the ground: with the camera at $\mathbf{e}$ and the unit ray $\mathbf{r}$ through the moved foot,
+\[ \mathbf{p}' = \mathbf{e} + \mathbf{r}\,\frac{p_y - e_y}{r_y}, \]
+limited to three times the first distance (at least 12~m), because the ground runs off to infinity at the horizon. Anything else moves parallel to the picture by $z\,g/(v\,w)$ metres per point, with distance $z$, gate width $g$, image distance $v$ and picture width $w$. Shift swaps the two. Turning and sizing keep the middle of the underside in place, wherever a file has its origin.
+
+\paragraph{Undo.} \code{History} keeps up to 200 earlier projects. A step ends when no button or key is down and no text is being typed, so a whole drag is one step. Camera position and direction are left out: looking around is no step, and undoing something does not turn the camera.
+
+\paragraph{Copies} go to the clipboard as JSON and can be pasted into another window. New objects that would be outside the picture are placed in front of the camera, and those that would stand inside another are moved aside.
+
+\paragraph{Brightness.} With \ui{Keep the picture as bright}, a change of body, lens, shutter, aperture, film or push that alters the exposure error by $\Delta$ also changes the scene brightness by $-\Delta$.
+
+\subsection{Units}
 
 Lengths in the world are metres, on the film millimetres. The world has $y$ up, and a camera at rest looks along $-z$.
 
@@ -525,7 +544,7 @@ Grain is added to the density of the negative, so it shows most in the middle to
 % ---------------------------------------------------------------------
 \section{Tests}
 
-\code{cargo test -j 2} runs 44 tests in about four seconds once compiled.
+\code{cargo test -j 2} runs 53 tests in about four seconds once compiled.
 
 \begin{center}
 \begin{tabularx}{\linewidth}{@{}lL@{}}
@@ -540,12 +559,13 @@ Models & glTF, OBJ and STL reading; every mesh is as large as its splats, stands
 Light & Lamps light other objects, fade with distance and go out; a plinth throws a shadow; an empty floor does not shadow itself; no clump of triangles is left out on a side where it can be seen \\
 Fluids & Every kind can be seen in a picture; the distance grid; the positions of a moving opening are remembered \\
 Physics & Things fall, rest on the ground and break; cut pieces cover the whole surface; a whole row of dominoes falls; nothing is simulated twice \\
+Window & The real window without a screen, with made-up mouse and keys: clicks select, dragging, handles, copies, undo, focus, new objects come into the picture, brightness is kept \\
 Projects & Files saved before lamps, fluids and physics existed still open; built-in objects survive saving \\
 \bottomrule
 \end{tabularx}
 \end{center}
 
-The tests of light and brightness render real pictures and are skipped on machines without a graphics card. \code{cargo test previews -- --ignored} writes a picture of every built-in object to \file{target/previews}, and \code{cargo test compare} with the same options puts splats and triangles side by side; the figures here come from them. \code{cargo test photos} takes the 56 photographs in \file{docs/photos} again, each with its project file. It measures every finished exposure and sets the scene brightness so that a chosen share of the print stays below a chosen tone. The setups are in \file{src/photos.rs} and \file{src/experiments.rs}. The control panels, file dialogs and the look of a picture have no automatic test.
+The tests of light and brightness render real pictures and are skipped on machines without a graphics card. \code{cargo test previews -- --ignored} writes a picture of every built-in object to \file{target/previews}, and \code{cargo test compare} with the same options puts splats and triangles side by side; the figures here come from them. \code{cargo test photos} takes the 56 photographs in \file{docs/photos} again, each with its project file. It measures every finished exposure and sets the scene brightness so that a chosen share of the print stays below a chosen tone. The setups are in \file{src/photos.rs} and \file{src/experiments.rs}. \code{cargo test window\_pictures} with the same options writes pictures of the window to \file{target/window}. File dialogs, dropped files, the question before closing and the look of a picture have no automatic test.
 
 % ---------------------------------------------------------------------
 \subsection{Videos of how a photograph is taken}
@@ -565,7 +585,7 @@ The second series shows the set at the same moments through another camera. Hidd
   \item Particles of a fluid do not push each other or any object, so water does not fill a bowl and does not carry a ball. Water and smoke have no reflections or refraction.
   \item Things in the way of a fluid count where they are in the middle of the exposure, and surfaces finer than a grid cell (2~cm or more) are blurred. Fast water can pass a thin wall.
   \item Falling objects collide as their convex hull: a ring behaves like a disc. Broken pieces are hollow. Wind does not move them, and figures do not fall.
-  \item At most 16 points of light, 24 visible objects and 4 flows per object. Lamps beyond the limit are ignored for lighting, and the panel says so.
+  \item At most 16 points of light, 64 visible objects and 4 flows per object. Lamps beyond the limit are ignored for lighting, and the panel says so.
   \item Lamplight on captures relies on the thinnest axis of each splat, which can be wrong in fuzzy regions. It has not been tried on real captures yet.
   \item The program that makes the previews crashed once in six runs, while closing and after all pictures were written. The cause is not known.
   \item Automatic skinning goes by distance. Arms held against the body pull on the torso, and long narrow coats, such as that of the built-in cook, can tear when the legs move apart.
