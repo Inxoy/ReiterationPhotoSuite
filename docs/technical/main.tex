@@ -288,7 +288,32 @@ six lamps (12 points) & 0.58 ms & 3.96 ms \\
 
 \subsection{Built-in objects}
 
-\file{splat/props.rs} lists 17 objects. Eight of them contain a scan: CC0 models from Poly Haven, turned into splats by \file{tools/mesh_to_splat.py} and compiled into the program (3.7~MB). The converter spreads discs evenly over the surface, tilts them by the normal map and darkens crevices by marching through a voxel grid. The local $z$ axis of each disc points outwards, which is how the program knows where to bake the studio light. All other objects are made from formulas with a fixed random seed, so a saved project always looks the same.
+The program contains four kinds of objects, all compiled into it (38~MB of files):
+
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}lrL@{}}
+\toprule
+File & Number & What \\
+\midrule
+\file{splat/props.rs} & 17 & The first objects. Eight contain a scan, the rest are formulas of a fixed size \\
+\file{splat/scans.rs} & 61 & Scanned sculptures, furniture, things, plants and lamps \\
+\file{splat/scans.rs} & 14 & People, each with a skeleton \\
+\file{splat/shapes.rs} & 16 & Shapes with adjustable sizes \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\paragraph{Scans.} They are CC0 models from Poly Haven, turned into splats by \file{tools/mesh_to_splat.py}. The converter spreads discs evenly over the surface, tilts them by the normal map and darkens crevices by marching through a voxel grid. The local $z$ axis of each disc points outwards, which is how the program knows where to bake the studio light. A project stores only the name of a scan. Scanned lamps carry a list of their flames and bulbs. When there are more than four, four stand in for all of them, with radii enlarged so that they give the same light together.
+
+\paragraph{People.} They come from Microsoft's Rocketbox library (MIT licence). \file{tools/avatar_to_splat.py} reads the FBX files directly and writes about 90\,000 splats and the 22 joints that the program's skeleton needs, taken from the skeleton of the avatar itself. Heads get five times as many splats for their area as the rest. The people are bound to their joints by distance, like any other capture, so they can walk, dance and follow motion capture.
+
+\paragraph{Shapes.} A shape is a list of numbers, such as the number of steps and the width of a staircase, and is made anew whenever a slider moves. Its parts are curved sheets, each a function $p(u,v)$, with the normal from its derivatives. The shape is built twice. The first pass only adds up the area $A$; the second places discs at a distance of
+\begin{equation}
+  s = \max\left(\sqrt{1.35\,A / 260\,000},\ 6~\mathrm{mm}\right),
+\end{equation}
+so a cathedral costs no more than a footstool, but has coarser detail. Within a sheet the discs follow the same kind of quasi-random sequence as the rays~\cite{roberts}. \ui{Whole church} adds seven of these shapes at once: a nave with a ribbed vault, an organ, two windows, an altar and two blocks of pews. The windows and candles are lamps and use 12 of the 16 points of light.
+
+Everything made from formulas uses a fixed random seed, so a saved project always looks the same.
 
 \begin{figure}[ht]
 \centering
@@ -297,6 +322,23 @@ six lamps (12 points) & 0.58 ms & 3.96 ms \\
 \includegraphics[width=.32\linewidth]{stars}
 \caption{Built-in objects: a scanned bust on a plinth, a street lamp, and the night sky turning during the exposure.}
 \label{fig:objects}
+\end{figure}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=.485\linewidth]{church}\hfill
+\includegraphics[width=.485\linewidth]{church_dim}
+\caption{The whole church, with a dancer in front of the altar. Left with full room light, right with the room light four stops lower, so that the windows and candles light it.}
+\label{fig:church}
+\end{figure}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=.32\linewidth]{people}\hfill
+\includegraphics[width=.32\linewidth]{spiral}\hfill
+\includegraphics[width=.32\linewidth]{candelabra}
+\caption{A built-in person standing and walking, spiral stairs made from a formula, and a scanned candelabra that lights the scene.}
+\label{fig:more}
 \end{figure}
 
 % ---------------------------------------------------------------------
@@ -366,7 +408,7 @@ Grain is added to the density of the negative, so it shows most in the middle to
 % ---------------------------------------------------------------------
 \section{Tests}
 
-\code{cargo test -j 2} runs 22 tests in about a second once compiled.
+\code{cargo test -j 2} runs 28 tests in about two seconds once compiled.
 
 \begin{center}
 \begin{tabularx}{\linewidth}{@{}lL@{}}
@@ -376,9 +418,9 @@ Area & What is checked \\
 Optics & The focal plane stays sharp and the rest does not; pinhole blur; directions; aperture sampling \\
 Exposure & Every time slice is used once; the sunny-16 rule; reciprocity \\
 Movement & Standing feet do not slide; springs settle; orbits keep their subject; BVH reading and joint names \\
-Splats & PLY reading; skin weights add up to one; every built-in object can be made \\
+Splats & PLY reading; skin weights add up to one; every built-in object can be made; shapes work at both ends of every slider and face outwards; people fit their skeletons \\
 Light & Lamps light other objects, fade with distance and go out; a plinth throws a shadow; an empty floor does not shadow itself \\
-Projects & Files saved before lamps existed still open \\
+Projects & Files saved before lamps existed still open; built-in objects survive saving \\
 \bottomrule
 \end{tabularx}
 \end{center}
@@ -393,7 +435,7 @@ The two tests of light render real pictures and are skipped on machines without 
   \item Shadows and lamplight are computed once per splat, so shadow edges cannot be finer than the splats they fall on.
   \item At most 16 points of light, 24 visible objects and 4 flows per object. Lamps beyond the limit are ignored for lighting, and the panel says so.
   \item Lamplight on captures relies on the thinnest axis of each splat, which can be wrong in fuzzy regions. It has not been tried on real captures yet.
-  \item Automatic skinning goes by distance. Arms held against the body pull on the torso.
+  \item Automatic skinning goes by distance. Arms held against the body pull on the torso, and long narrow coats, such as that of the built-in cook, can tear when the legs move apart.
   \item View-dependent colour, compressed PLY files and per-frame (4D) captures are not supported.
   \item Film stocks and lenses approximate types. They are not measurements of real products.
   \item So far the program has only been run on Windows~11 with one AMD graphics card, using Vulkan.

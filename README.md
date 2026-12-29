@@ -36,7 +36,9 @@ To move a captured person: add the splat, turn it upright and facing you, press 
 
 ## Built-in objects and lamps
 
-*Add* has people, things, lamps, sets and a night sky. Some are scans, the rest are made from formulas; `assets/README.md` says where the scans come from.
+*Add* has 14 people, over 60 scanned sculptures, pieces of furniture, objects, plants and lamps, sets and a night sky. `assets/README.md` says where they come from.
+
+*Shapes, any size* and *Church* are made from formulas. Stairs, spiral stairs, columns, arches, a pipe organ, pews and so on have sliders under *Shape*: how many steps or pipes, how wide, how tall. *Church > Whole church* builds a complete one with organ, windows, altar and pews.
 
 Lamps light other objects, also while they move. To light a scene with them:
 
@@ -55,9 +57,9 @@ Right-drag looks, middle-drag slides, WASD and QE move (Shift is faster), the wh
 ## Known limits
 
 - Splats use base colour only. View-dependent colour is ignored, and light baked into a capture stays as it was: lamps add to it.
-- Automatic skinning goes by distance. Arms held against the body will pull on the torso; an A-pose capture works much better.
+- Automatic skinning goes by distance. Arms held against the body will pull on the torso; an A-pose capture works much better. Long narrow coats can tear when the legs move apart.
 - Film stocks and lenses approximate types, and are not measurements of real products.
 - Compressed PLY files and per-frame (4D) captures are not supported.
 - Only lamps cast shadows, not the flash or the room light. Light does not bounce.
-- At most 16 points of light. Light tubes and fairy lights use 4 each.
+- At most 16 points of light. Light tubes, fairy lights, windows and large chandeliers use 4 each.
 - At most 24 visible objects and 4 flows per object.
